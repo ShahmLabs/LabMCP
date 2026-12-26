@@ -83,15 +83,21 @@ def save(service, record):
 
 
 @contextmanager
-def kuma():
+def socket_client(port, on_agent=None):
     with requests.Session() as session:
         session.trust_env = False
         client = socketio.Client(reconnection=False, http_session=session)
-        client.connect('http://127.0.0.1:4301', transports=['websocket'], wait_timeout=8)
+        if on_agent:
+            client.on('agent', on_agent)
+        client.connect(f'http://127.0.0.1:{port}', transports=['websocket'], wait_timeout=8)
         try:
             yield client
         finally:
             client.disconnect()
+
+
+def kuma():
+    return socket_client(4301)
 
 
 def rpc(client, event, *args):
@@ -165,13 +171,13 @@ LOGIN = {'npm': 'nginx-proxy-manager', 'kuma': 'local-uptime-kuma', 'wud': 'wud'
 def binding(service):
     template = '{{.Id}} {{.Image}} {{.State.Status}} {{json .NetworkSettings.Ports}}'
     info = subprocess.check_output([DOCKER, '--context', 'desktop-linux', 'inspect',
-                                    '--format', template, LOGIN[service]], text=True, timeout=8,
+                                    '--format', template, 'dockge' if service == 'dockge' else LOGIN[service]], text=True, timeout=8,
                                    stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
     cid, image, state, ports = info.strip().split(' ', 3)
     if state != 'running':
         raise ValueError('Login service offline')
     if service != 'dashboarr':
-        port = 4301 if service == 'kuma' else APIS[service][0]
+        port = {'kuma': 4301, 'dockge': 5001}.get(service) or APIS[service][0]
         if not any(b['HostIp'] == '127.0.0.1' and b['HostPort'] == str(port)
                    for group in json.loads(ports).values() for b in group or []):
             raise ValueError('Local login address changed')

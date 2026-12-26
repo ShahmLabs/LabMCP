@@ -128,7 +128,7 @@ def native_coverage() -> dict:
     routes.update({name: 'database_maintenance' for name in native.DATABASES})
     routes.update({name: 'ollama_model' for name in native.OLLAMA})
     routes.update({
-        'local-uptime-kuma': 'kuma_change', 'qbittorrent': 'service_change/qbittorrent',
+        'dockge': 'dockge_stacks (read only)', 'local-uptime-kuma': 'kuma_change', 'qbittorrent': 'service_change/qbittorrent',
         'seerr': 'service_change/seerr', 'private-coredns': 'homelab_preview_dns',
         'awac-gateway': 'awac_set_27b', 'rustdesk-hbbs': 'rustdesk_configure',
         'local-whispersubs-gpu-worker': 'whisper_configure', 'local-whispersubs-chunk-proxy': 'whisper_configure',

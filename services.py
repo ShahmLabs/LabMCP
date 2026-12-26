@@ -126,6 +126,29 @@ def request(service, method, path, query=None, body=None):
 
 
 @mcp.tool(annotations=READ)
+def dockge_stacks() -> list[dict]:
+    """List local Compose stacks, status and Dockge ownership without returning Compose secrets."""
+    login = accounts.stored('login/dockge')
+    if not login or accounts.binding('dockge') != login['image']:
+        raise ToolError('Verify Dockge enrollment and image before signing in.')
+    ready = Event()
+    stacks = []
+    states = {1: 'draft', 2: 'created', 3: 'running', 4: 'exited'}
+
+    def receive(event, data):
+        if event == 'stackList' and data.get('ok') and data.get('endpoint') == '':
+            stacks.extend(dict(name=row['name'], status=states.get(row['status'], 'unknown'),
+                               managed=row['isManagedByDockge']) for row in data['stackList'].values())
+            ready.set()
+
+    with accounts.socket_client(5001, receive) as client:
+        result = client.call('login', {k: login[k] for k in ('username', 'password')}, timeout=10)
+        if not result.get('ok') or not ready.wait(10):
+            raise ToolError('Dockge sign-in or inventory failed.')
+    return sorted(stacks, key=lambda row: row['name'])
+
+
+@mcp.tool(annotations=READ)
 def services() -> dict:
     """Local API resources and saved sign-in availability. Use homelab_components for live inventory."""
     result = {name: dict(auth='local configuration' if name in accounts.ARR or name == 'seerr' else
@@ -135,6 +158,8 @@ def services() -> dict:
     for name in accounts.LOGIN:
         profile = accounts.stored('login/' + name)
         result[name]['autoLogin'] = 'paused' if profile.get('blocked') else 'enabled' if profile else 'off'
+    result['dockge'] = dict(auth='saved' if accounts.stored('login/dockge') else 'sign-in needed',
+                            operations=['dockge_stacks'])
     result.update(nextcloud=dict(auth='local occ', operations=['nextcloud', 'nextcloud_change']),
                   ollama=dict(auth='AWAC gateway', operations=['ollama', 'awac_status', 'awac_set_27b']))
     import native
@@ -300,7 +325,7 @@ def ollama(view: Literal['tags', 'ps'] = 'ps') -> list[dict]:
 def check_services(service: str = '') -> dict:
     """Check each native connection with a live read. No changes to service settings. Use fleet for container coverage."""
     import native
-    names = [*RESOURCES, 'kuma', 'nextcloud', 'ollama', 'rustdesk', 'whispersubs', *native.OLLAMA[1:], *native.DATABASES, *native.PROBES, 'artex-artex-1']
+    names = [*RESOURCES, 'dockge', 'kuma', 'nextcloud', 'ollama', 'rustdesk', 'whispersubs', *native.OLLAMA[1:], *native.DATABASES, *native.PROBES, 'artex-artex-1']
     if service and service not in names:
         raise ToolError('Choose a name from services.')
 
@@ -315,6 +340,8 @@ def check_services(service: str = '') -> dict:
                 if report.get('scan', {}).get('errors'):
                     return 'probe verified with scan warnings'
                 return 'probe verified'
+            elif name == 'dockge':
+                dockge_stacks()
             elif name == 'kuma':
                 kuma_call('getMonitorList')
             elif name == 'nextcloud':
