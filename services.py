@@ -17,6 +17,8 @@ mcp = FastMCP('Services')
 READ = ToolAnnotations(readOnlyHint=True)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
 RESOURCES = {
+    'dashboarr': 'overview backups/web',
+    'pocketrisu': 'session/lock-status asset-manifests/stats backup/server/list backup/server/save db/flush',
     'npm': 'nginx/proxy-hosts nginx/redirection-hosts nginx/dead-hosts nginx/streams nginx/certificates nginx/access-lists',
     'sonarr': 'series episode episodefile',
     'radarr': 'movie moviefile',
@@ -47,6 +49,9 @@ PUBLIC = set('id Id Name name title Title status Status state enabled active typ
              'allow_websocket_upgrade block_exploits expires_on created_on modified_on '
              'version Version appName monitored year seasonNumber episodeNumber hasFile sizeOnDisk '
              'qualityProfileId seriesId movieId artistId albumId mediaType mediaId libraryId '
+             'uptimeMs encryptionEnabled generatedAt devices instances webhooks backups deviceId platform appVersion '
+             'createdAt lastSeenAt invalid kind useRemote pollMs updatedAt paired sizeBytes configVersion exportedAt '
+             'revision filename size manifests liveManifests rawBytes storedBytes cacheEntries cacheRawBytes ok success '
              'ServerName ProductName IsShuttingDown HasPendingRestart IsEnabled LastExecutionResult State CurrentProgressPercentage '
              'dl_info_speed up_info_speed dl_rate_limit up_rate_limit connection_status speed progress category hash '
              'download_limit upload_limit dl_limit up_limit alt_dl_limit alt_up_limit queueing_enabled max_active_downloads '
@@ -105,11 +110,8 @@ def request(service, method, path, query=None, body=None):
     try:
         if service == 'seerr':
             return seerr_request(method, path, query, body)
-        token = accounts.access(service)
         with accounts.http(service) as client:
-            payload = {'data': body} if service == 'qbittorrent' else {'json': body}
-            response = client.request(method, path, params=query, **payload,
-                                      headers=accounts.headers(service, token))
+            response = accounts.authenticated_request(service, client, method, path, query, body)
             response.raise_for_status()
             result = response.json() if 'json' in response.headers.get('content-type', '') and response.content else None
             if service == 'qbittorrent' and path in ('app/version', 'app/webapiVersion', 'transfer/speedLimitsMode'):
@@ -130,14 +132,30 @@ def services() -> dict:
                        'saved' if accounts.stored(name) else 'sign-in needed', resources=resources.split())
             for name, resources in {**RESOURCES, 'kuma': 'monitor maintenance'}.items()}
 
+    for name in accounts.LOGIN:
+        profile = accounts.stored('login/' + name)
+        result[name]['autoLogin'] = 'paused' if profile.get('blocked') else 'enabled' if profile else 'off'
     result.update(nextcloud=dict(auth='local occ', operations=['nextcloud', 'nextcloud_change']),
                   ollama=dict(auth='AWAC gateway', operations=['ollama', 'awac_status', 'awac_set_27b']))
+    import native
+    for name in native.DATABASES:
+        actions = ('vacuum analyze checkpoint' if name in native.POSTGRES else
+                   'snapshot rewrite-aof' if name in native.REDIS else 'check-tables analyze')
+        result[name] = dict(operations=['database_status', 'database_maintenance'], actions=actions.split())
+    result['component_probe'] = dict(containers=[*native.PROBES, 'artex-artex-1'])
+    result['ollama']['operations'].extend(['ollama_backend', 'ollama_model'])
+    result['ollama']['backends'] = native.OLLAMA
+    result['rustdesk'] = dict(operations=['rustdesk_settings', 'rustdesk_configure'])
+    result['whispersubs'] = dict(operations=['whisper_settings', 'whisper_configure'])
+    result['nextcloud']['operations'].append('nextcloud_maintenance')
     return result
 
 
 def resource_path(service, resource, item):
     if service not in RESOURCES or resource not in RESOURCES[service].split():
         raise ToolError('Choose an API collection from services.')
+    if item and service in ('dashboarr', 'pocketrisu'):
+        raise ToolError('This endpoint takes no record ID.')
     if item and service == 'qbittorrent':
         raise ToolError('Use query or body parameters for qBittorrent.')
     if item and not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', item):
@@ -149,7 +167,7 @@ def resource_path(service, resource, item):
 def service_read(service: str, resource: str, item: str = '', query: dict[str, str] | None = None) -> dict:
     """Read safe fields from a collection listed by services, optionally by ID. npm = Nginx Proxy Manager."""
     path = resource_path(service, resource, item)
-    if (path in ('containers/watch', 'Library/scan', 'Library/Refresh', 'ScheduledTasks/Running')
+    if (path in ('backups/web', 'backup/server/save', 'db/flush', 'containers/watch', 'Library/scan', 'Library/Refresh', 'ScheduledTasks/Running')
             or service == 'qbittorrent' and resource not in (
                 'app/version', 'app/webapiVersion', 'app/preferences', 'torrents/info', 'torrents/categories',
                 'transfer/info', 'transfer/getSpeedLimits', 'transfer/speedLimitsMode')):
@@ -163,6 +181,11 @@ def service_change(service: str, resource: str, method: Literal['POST', 'PUT', '
                    query: dict[str, str] | None = None) -> dict:
     """Native API change using a collection from services and optional ID. No secrets. POST actions include npm enable/disable or seerr approve/decline."""
     path = resource_path(service, resource, item)
+    if service == 'dashboarr' and (path != 'backups/web' or method not in ('PUT', 'DELETE')
+                                   or not body or 'expectedRevision' not in body):
+        raise ToolError('Use PUT or DELETE with expectedRevision on backups/web.')
+    if service == 'pocketrisu' and (method != 'POST' or path not in ('db/flush', 'backup/server/save')):
+        raise ToolError('Use POST to flush or save a backup. Respect the current session lock.')
     if service == 'qbittorrent' and method != 'POST':
         raise ToolError('Use POST for qBittorrent changes.')
     if action:
@@ -189,7 +212,7 @@ def kuma_list(kind: Literal['monitor', 'maintenance'] = 'monitor', query: str = 
     try:
         with accounts.kuma() as client:
             client.on(kind + 'List', receive)
-            accounts.rpc(client, 'loginByToken', accounts.access('kuma'))
+            accounts.authenticate_kuma(client)
             accounts.rpc(client, 'get' + kind.title() + 'List')
             if not ready.wait(5):
                 raise TimeoutError
@@ -200,9 +223,8 @@ def kuma_list(kind: Literal['monitor', 'maintenance'] = 'monitor', query: str = 
 
 def kuma_call(event, *args):
     try:
-        token = accounts.access('kuma')
         with accounts.kuma() as client:
-            accounts.rpc(client, 'loginByToken', token)
+            accounts.authenticate_kuma(client)
             return accounts.rpc(client, event, *args)
     except Exception:
         raise ToolError('Check Kuma sign-in, ID and connection. Verify state before retrying.') from None
@@ -242,8 +264,10 @@ def occ(*args):
 
 
 @mcp.tool(annotations=READ)
-def nextcloud(view: Literal['status', 'apps'] = 'status') -> dict:
-    """Nextcloud AIO status or installed apps with versions via the local occ interface."""
+def nextcloud(view: Literal['status', 'apps', 'push-metrics'] = 'status') -> dict:
+    """Nextcloud AIO status, notify-push metrics or installed apps with versions via the local occ interface."""
+    if view == 'push-metrics':
+        return {key: int(value) for key, value in re.findall(r'(?m)^([^:\r\n]+): (\d+)$', occ('notify_push:metrics'))}
     return json.loads(occ('status' if view == 'status' else 'app:list', '--output=json'))
 
 
@@ -275,21 +299,37 @@ def ollama(view: Literal['tags', 'ps'] = 'ps') -> list[dict]:
 @mcp.tool(annotations=READ)
 def check_services(service: str = '') -> dict:
     """Check each native connection with a live read. No changes to service settings. Use fleet for container coverage."""
-    names = [*RESOURCES, 'kuma', 'nextcloud', 'ollama']
+    import native
+    names = [*RESOURCES, 'kuma', 'nextcloud', 'ollama', 'rustdesk', 'whispersubs', *native.OLLAMA[1:], *native.DATABASES, *native.PROBES, 'artex-artex-1']
     if service and service not in names:
         raise ToolError('Choose a name from services.')
 
     def check(name):
         try:
-            if name == 'kuma':
+            if name in native.DATABASES:
+                native.database_status(name)
+            elif name in native.PROBES or name == 'artex-artex-1':
+                report = native.component_probe(name)
+                if report.get('ok') is False or report.get('status', 'ok') != 'ok':
+                    return 'probe failed'
+                if report.get('scan', {}).get('errors'):
+                    return 'probe verified with scan warnings'
+                return 'probe verified'
+            elif name == 'kuma':
                 kuma_call('getMonitorList')
             elif name == 'nextcloud':
                 if not nextcloud()['installed']:
                     return 'not installed'
-            elif name == 'ollama':
-                ollama()
+            elif name in native.OLLAMA:
+                native.ollama_backend(name)
+                if name == 'ollama':
+                    ollama()
+            elif name == 'rustdesk':
+                native.rustdesk_settings()
+            elif name == 'whispersubs':
+                native.whisper_settings()
             else:
-                if name not in accounts.ARR and name != 'seerr' and not accounts.stored(name):
+                if name not in accounts.ARR and name != 'seerr' and not accounts.stored(name) and not (name in accounts.LOGIN and accounts.stored('login/' + name)):
                     return 'sign-in needed'
                 path = accounts.APIS[name][2]
                 if name == 'qbittorrent':

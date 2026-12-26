@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import ssl
 import time
 from uuid import uuid4
 import xml.etree.ElementTree as XML
@@ -47,6 +48,8 @@ def arr_access(service):
 
 # Loopback port, API prefix, protected verification resource, authentication header.
 APIS = {
+    'dashboarr': (443, '/ui/api', 'overview', 'Cookie'),
+    'pocketrisu': (6001, '/api', 'backup/server/list', 'risu-auth'),
     'npm': (81, '/api', 'nginx/proxy-hosts', 'Authorization'),
     'sonarr': (8989, '/api/v3', 'system/status', 'X-Api-Key'),
     'radarr': (7878, '/api/v3', 'system/status', 'X-Api-Key'),
@@ -99,12 +102,17 @@ def rpc(client, event, *args):
 
 
 def http(service):
+    if service == 'dashboarr':
+        return httpx.Client(base_url='https://dashboarr.lab.home.arpa/ui/api/',
+                            verify=ssl.create_default_context(), trust_env=False, timeout=15)
     port, prefix, _, _ = APIS[service]
     return httpx.Client(base_url=f'http://127.0.0.1:{port}{prefix}/', trust_env=False, timeout=15)
 
 
 def headers(service, token):
     key = APIS[service][3]
+    if service == 'dashboarr':
+        return {'Cookie': token, 'Origin': 'https://dashboarr.lab.home.arpa'}
     if service == 'jellyfin':
         if not re.fullmatch('[A-Za-z0-9_-]+', token):
             raise ValueError('Invalid Jellyfin token')
@@ -129,7 +137,10 @@ def save_audio(client, user):
 
 def renew(service, record):
     with http(service) as client:
-        if service == 'npm':
+        if service == 'pocketrisu':
+            response = client.post('token/refresh', headers=headers(service, record['token']))
+            save(service, dict(token=response.raise_for_status().json()['token']))
+        elif service == 'npm':
             save(service, refresh(client, record['token']))
         elif service == 'audiobookshelf':
             result = client.post('http://127.0.0.1:9436/auth/refresh',
@@ -145,30 +156,116 @@ def renew(service, record):
             save(service, dict(token=result['token'], refresh=result['refreshToken']))
 
 
+# Only the local enrollment command can enable password sign-in for these services.
+LOGIN = {'npm': 'nginx-proxy-manager', 'kuma': 'local-uptime-kuma', 'wud': 'wud',
+         'photoprism': 'photoprism', 'kavita': 'kavita', 'audiobookshelf': 'local-audiobookshelf',
+         'open-webui': 'open-webui', 'dashboarr': 'dashboarr-backend', 'pocketrisu': 'local-pocketrisu'}
+
+
+def binding(service):
+    template = '{{.Id}} {{.Image}} {{.State.Status}} {{json .NetworkSettings.Ports}}'
+    info = subprocess.check_output([DOCKER, '--context', 'desktop-linux', 'inspect',
+                                    '--format', template, LOGIN[service]], text=True, timeout=8,
+                                   stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    cid, image, state, ports = info.strip().split(' ', 3)
+    if state != 'running':
+        raise ValueError('Login service offline')
+    if service != 'dashboarr':
+        port = 4301 if service == 'kuma' else APIS[service][0]
+        if not any(b['HostIp'] == '127.0.0.1' and b['HostPort'] == str(port)
+                   for group in json.loads(ports).values() for b in group or []):
+            raise ValueError('Local login address changed')
+    return image
+
+
+@contextmanager
+def session_lock(service):
+    lock = win32event.CreateMutex(None, False, 'Local\\LabMCP-' + service)
+    try:
+        if win32event.WaitForSingleObject(lock, 45000) not in (0, 128):
+            raise TimeoutError('Session renewal is busy')
+        try:
+            yield
+        finally:
+            win32event.ReleaseMutex(lock)
+    finally:
+        lock.Close()
+
+
+def reconnect(service, previous):
+    import signin
+    if service not in LOGIN:
+        raise ValueError('Manual authorization required')
+    with session_lock(service):
+        current = stored(service)
+        if current.get('token') and current.get('token') != previous:
+            return current['token']
+        profile = stored('login/' + service)
+        if not profile or profile.get('blocked') or profile['image'] != binding(service):
+            raise ValueError('Check local login authorization')
+        try:
+            signin.login(service, profile['user'], profile['password'])
+        except httpx.TransportError:
+            raise ValueError('Automatic sign-in service unavailable') from None
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (400, 401, 403):
+                raise
+            save('login/' + service, dict(profile, blocked=True))
+            raise ValueError('Automatic sign-in paused after a failed attempt') from None
+        except ValueError:
+            save('login/' + service, dict(profile, blocked=True))
+            raise ValueError('Automatic sign-in paused after a failed attempt') from None
+        return stored(service)['token']
+
+
 def access(service):
     if service in ARR:
         return arr_access(service)
     record = stored(service)
     if not record:
-        raise ValueError('Sign in locally')
-    if service == 'npm' or record.get('refresh'):
-        # The unverified timestamp is only a scheduling hint. The service validates the session.
+        return reconnect(service, None)
+    if service in ('npm', 'pocketrisu') or record.get('refresh'):
         expires = jwt.decode(record['token'], options={'verify_signature': False})['exp']
         if expires < time.time() + (604800 if service == 'npm' else 120):
-            # Each MCP client owns a process. Only one may rotate a refresh token.
-            lock = win32event.CreateMutex(None, False, 'Local\\LabMCP-' + service)
-            try:
-                if win32event.WaitForSingleObject(lock, 20000) not in (0, 128):
-                    raise TimeoutError('Session renewal is busy')
-                try:
-                    if stored(service) == record:
+            with session_lock(service):
+                if stored(service) == record:
+                    try:
                         renew(service, record)
-                    record = stored(service)
-                finally:
-                    win32event.ReleaseMutex(lock)
-            finally:
-                lock.Close()
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code not in (400, 401, 403):
+                            raise
+                        return reconnect(service, record['token'])
+                record = stored(service)
     return record['token']
+
+
+def authenticate_kuma(client):
+    token = access('kuma')
+    try:
+        rpc(client, 'loginByToken', token)
+    except ValueError:
+        rpc(client, 'loginByToken', reconnect('kuma', token))
+
+
+def authenticated_request(service, client, method, path, query, body):
+    token = access(service)
+    payload = {'data': body} if service == 'qbittorrent' else {'json': body}
+
+    def send():
+        return client.request(method, path, params=query, **payload, headers=headers(service, token))
+
+    if method != 'GET' and service in LOGIN:
+        # Reauthenticate before a write. A submitted write is never replayed.
+        probe = client.get(APIS[service][2], headers=headers(service, token))
+        if probe.status_code == 401:
+            token = reconnect(service, token)
+        else:
+            probe.raise_for_status()
+    response = send()
+    if method == 'GET' and response.status_code == 401 and service in LOGIN:
+        token = reconnect(service, token)
+        response = send()
+    return response
 
 
 def enroll(service, user, secret, otp):

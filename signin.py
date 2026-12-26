@@ -1,5 +1,6 @@
-"""Interactive local account enrollment. Passwords are used only during login."""
+"""Interactive local account enrollment. Automatic sign-in uses Windows Credential Manager."""
 from getpass import getpass
+import hashlib
 import sys
 
 import accounts as a
@@ -13,7 +14,12 @@ def login(name, user, password):
     base = f'http://127.0.0.1:{port}'
     with a.http(name) as client:
         auth = dict(username=user, password=password)
-        if name == 'wud':
+        if name == 'pocketrisu':
+            result = client.post('login', json={'password': hashlib.sha256(password.encode()).hexdigest()}).raise_for_status().json()
+            return a.enroll(name, '', result['token'], '')
+        elif name == 'dashboarr':
+            client.post('login', json={'password': password}).raise_for_status()
+        elif name == 'wud':
             client.post(base + '/auth/login', auth=(user, password)).raise_for_status()
         elif name == 'qbittorrent':
             response = client.post('auth/login', data=auth, headers={'Referer': base + '/'})
@@ -52,6 +58,11 @@ def login(name, user, password):
                 response.json()
         a.save(name, dict(token=cookies))
 
+
+def remember(service, username, password):
+    image = a.binding(service)
+    login(service, username, password)
+    a.save('login/' + service, dict(image=image, user=username, password=password))
 
 
 def key_window():
@@ -103,6 +114,10 @@ def key_window():
 if __name__ == '__main__':
     if sys.argv[1:] == ['--keys']:
         key_window()
+    elif sys.argv[1:2] == ['--remember']:
+        service, username = sys.argv[2:]
+        remember(service, username, getpass())
+        print('Automatic sign-in enabled for', service)
     else:
         service, username = sys.argv[1:]
         login(service, username, getpass())

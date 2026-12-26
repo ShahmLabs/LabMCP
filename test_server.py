@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -49,6 +49,44 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(server.services, 'seerr_request', return_value={'status': 200}) as local:
             server.services.service_read('seerr', 'request', '7')
             local.assert_called_once_with('GET', 'request/7', None, None)
+
+    def test_login_retries_reads_only(self):
+        a = server.services.accounts
+        client = Mock()
+        with patch.object(a, 'access', return_value='old'), patch.object(a, 'reconnect', return_value='new') as login:
+            client.request.side_effect = [Mock(status_code=401), Mock(status_code=200)]
+            result = a.authenticated_request('dashboarr', client, 'GET', 'overview', None, None)
+            self.assertEqual(result.status_code, 200)
+            login.assert_called_once_with('dashboarr', 'old')
+            self.assertEqual(client.request.call_args.kwargs['headers']['Cookie'], 'new')
+            client.reset_mock()
+            login.reset_mock()
+            client.get.return_value.status_code = 200
+            client.request.side_effect = [Mock(status_code=401)]
+            result = a.authenticated_request('dashboarr', client, 'PUT', 'backups/web', None, {})
+            self.assertEqual(result.status_code, 401)
+            client.request.assert_called_once()
+            login.assert_not_called()
+
+    def test_binding_change_blocks_password(self):
+        a = server.services.accounts
+        with patch.object(a, 'stored', side_effect=[{}, {'image': 'previous'}]), \
+                patch.object(a, 'binding', return_value='new'), patch('signin.login') as login:
+            with self.assertRaisesRegex(ValueError, 'authorization'):
+                a.reconnect('wud', None)
+            login.assert_not_called()
+
+    def test_native_limits(self):
+        with patch.object(server.native, 'execute') as execute:
+            with self.assertRaises(ToolError):
+                server.native.database_status('other')
+            with self.assertRaises(ToolError):
+                server.native.database_maintenance('databases-redis-1', 'checkpoint')
+            with self.assertRaises(ToolError):
+                server.native.ollama_model('ollama', 'pull', '--options')
+            execute.assert_not_called()
+        with self.assertRaises(ToolError):
+            server.services.service_read('pocketrisu', 'backup/server/save')
 
     async def test_stdio(self):
         params = StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))])
