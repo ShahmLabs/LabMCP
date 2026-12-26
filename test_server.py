@@ -1,0 +1,73 @@
+"""Live read-only checks and approval boundary regression tests."""
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.server.fastmcp.exceptions import ToolError
+import server
+
+
+class LabTests(unittest.IsolatedAsyncioTestCase):
+    async def test_approval(self):
+        with patch.object(server.hlv, 'desktop_confirm', return_value=False) as confirm:
+            for operation, tool in server.operations.items():
+                if server.mode(tool) == 'change':
+                    with self.assertRaisesRegex(ToolError, 'wrong route'):
+                        await server.invoke(operation, {}, None, 'read')
+            confirm.assert_not_called()
+            with self.assertRaisesRegex(ToolError, 'declined'):
+                await server.invoke('awac_set_27b', {'action': 'load'}, None, 'change')
+            confirm.assert_called_once()
+        with self.assertRaisesRegex(ToolError, 'Unknown parameter'):
+            await server.invoke('homelab_apply', {'confirm': True}, None, 'change')
+
+    async def test_confirmed_dispatch(self):
+        args = dict(service='npm', resource='nginx/proxy-hosts', item='5', method='POST', action='disable')
+        with patch.object(server.hlv, 'desktop_confirm', return_value=True) as confirm, \
+                patch.object(server.services, 'request', return_value={'status': 200}) as send:
+            await server.invoke('service_change', args, None, 'change')
+            confirm.assert_called_once_with('LabMCP · Allow service_change?', args)
+            send.assert_called_once_with('npm', 'POST', 'nginx/proxy-hosts/5/disable', None, None)
+
+    def test_api_boundary(self):
+        for resource in ('../tokens', '//other', 'nginx/proxy-hosts/../users'):
+            with self.assertRaises(ToolError):
+                server.services.resource_path('npm', resource, '')
+        self.assertEqual(server.services.project({'name': 'ok', 'password': 'private', 'token': 'private'}), {'name': 'ok'})
+
+    async def test_stdio(self):
+        params = StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))])
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            tools = (await session.list_tools()).tools
+            self.assertEqual([t.name for t in tools], ['discover', 'read', 'change'])
+
+            async def call(route, **kwargs):
+                result = await session.call_tool(route, kwargs)
+                self.assertFalse(result.isError, result.content[0].text[:200])
+                return json.loads(result.content[0].text)
+
+            catalog = await call('discover')
+            self.assertEqual(catalog['total'], len(server.operations))
+            schema = await call('discover', operation='homelab_apply')
+            self.assertEqual(schema['schema']['required'], ['fingerprint'])
+            self.assertEqual(schema['via'], 'change')
+            self.assertIn('controller', await call('read', operation='awac_status', limit=50000))
+            for source in ('Kuma', 'Proxy', 'Docker'):
+                result = await call('read', operation='homelab_components',
+                                    arguments={'source': source, 'limit': 1})
+                self.assertGreater(result['total'], 0)
+            self.assertIn('npm', await call('read', operation='services'))
+            self.assertTrue(await call('read', operation='fleet', limit=50000))
+            self.assertTrue((await call('read', operation='nextcloud'))['installed'])
+            self.assertTrue(await call('read', operation='ollama', arguments={'view': 'tags'}))
+            denied = await session.call_tool('read', {'operation': 'service_change'})
+            self.assertTrue(denied.isError)
+
+
+if __name__ == '__main__':
+    unittest.main()
