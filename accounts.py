@@ -59,7 +59,7 @@ APIS = {
     'qbittorrent': (9432, '/api/v2', 'app/version', 'Cookie'),
     'kavita': (9437, '/api', 'Library/libraries', 'Authorization'),
     'wud': (4302, '/api', 'containers', 'Cookie'),
-    'jellyfin': (8096, '', 'System/Info', 'X-Emby-Token'),
+    'jellyfin': (8096, '', 'System/Info', 'Authorization'),
 }
 
 
@@ -105,10 +105,14 @@ def http(service):
 
 def headers(service, token):
     key = APIS[service][3]
-    if service == 'seerr' and '=' in token:
-        key = 'Cookie'
+    if service == 'jellyfin':
+        if not re.fullmatch('[A-Za-z0-9_-]+', token):
+            raise ValueError('Invalid Jellyfin token')
+        return {key: 'MediaBrowser Client="LabMCP", Device="Windows", DeviceId="LabMCP-Windows", '
+                     f'Version="1.0", Token="{token}"'}
     if service == 'qbittorrent':
-        return {key: token, 'Referer': 'http://127.0.0.1:9432/'}
+        auth = {'Authorization': 'Bearer ' + token} if token.startswith('qbt_') else {key: token}
+        return {**auth, 'Referer': 'http://127.0.0.1:9432/'}
     return {key: ('Bearer ' if key == 'Authorization' else '') + token}
 
 
@@ -183,5 +187,15 @@ def enroll(service, user, secret, otp):
                 record = refresh(client, result['token'])
             else:
                 record = dict(token=secret)
-            client.get(APIS[service][2], headers=headers(service, record['token'])).raise_for_status().json()
+            auth = headers(service, record['token'])
+            if service == 'qbittorrent':
+                if not re.fullmatch('qbt_[A-Za-z0-9]{28}', secret):
+                    raise ValueError('Invalid API key format')
+                data = client.get('transfer/info', headers=auth).raise_for_status().json()
+                if 'dl_info_speed' not in data:
+                    raise ValueError('Missing transfer information')
+            else:
+                data = client.get(APIS[service][2], headers=auth).raise_for_status().json()
+                if service == 'jellyfin' and not data.get('Version'):
+                    raise ValueError('Missing server information')
     save(service, record)

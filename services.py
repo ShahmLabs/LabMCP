@@ -1,4 +1,5 @@
 """Native application operations on fixed local endpoints."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import subprocess
@@ -21,14 +22,18 @@ RESOURCES = {
     'radarr': 'movie moviefile',
     'lidarr': 'artist album track trackfile',
     'prowlarr': 'indexer indexerstats application',
-    'seerr': 'request media user',
+    'seerr': 'request media user auth/me',
     'audiobookshelf': 'libraries items collections playlists',
     'open-webui': 'models/list models chats',
     'photoprism': 'albums photos labels',
     'wud': 'containers containers/watch watchers triggers registries',
-    'qbittorrent': 'app/version torrents/info torrents/categories torrents/start torrents/stop torrents/recheck torrents/reannounce transfer/info',
+    'qbittorrent': 'app/version app/webapiVersion app/preferences app/setPreferences torrents/info torrents/categories '
+                   'torrents/start torrents/stop torrents/recheck torrents/reannounce torrents/setCategory '
+                   'torrents/setDownloadLimit torrents/setUploadLimit transfer/info transfer/getSpeedLimits '
+                   'transfer/setSpeedLimits transfer/speedLimitsMode transfer/toggleSpeedLimitsMode',
     'kavita': 'Library/libraries Library/scan Series Series/all-series',
-    'jellyfin': 'System/Info Library/Refresh Library/VirtualFolders Items ScheduledTasks Sessions Users',
+    'jellyfin': 'System/Info System/Configuration Library/Refresh Library/VirtualFolders Items ScheduledTasks '
+                'ScheduledTasks/Running Sessions Users Plugins Libraries/AvailableOptions Repositories Backup',
 }
 for name in ('sonarr', 'radarr', 'lidarr', 'prowlarr'):
     RESOURCES[name] += ' system/status health command history tag'
@@ -42,7 +47,10 @@ PUBLIC = set('id Id Name name title Title status Status state enabled active typ
              'allow_websocket_upgrade block_exploits expires_on created_on modified_on '
              'version Version appName monitored year seasonNumber episodeNumber hasFile sizeOnDisk '
              'qualityProfileId seriesId movieId artistId albumId mediaType mediaId libraryId '
-             'count total totalRecords TotalRecordCount page pageSize UID Title PhotoUID'.split())
+             'ServerName ProductName IsShuttingDown HasPendingRestart IsEnabled LastExecutionResult State CurrentProgressPercentage '
+             'dl_info_speed up_info_speed dl_rate_limit up_rate_limit connection_status speed progress category hash '
+             'download_limit upload_limit dl_limit up_limit alt_dl_limit alt_up_limit queueing_enabled max_active_downloads '
+             'max_active_uploads max_active_torrents pageInfo permissions requestCount movieCount tvCount count total totalRecords TotalRecordCount page pageSize UID Title PhotoUID'.split())
 
 
 def project(value):
@@ -54,8 +62,49 @@ def project(value):
     return value
 
 
+# Match HLV's local Seerr adapter. Authentication stays within the pinned container.
+SEERR_IMAGE = 'sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2'
+SEERR_CLIENT = r"""
+const fs = require('node:fs');
+async function run() {
+    const {method,path,query,body,fields} = JSON.parse(fs.readFileSync(0,'utf8'));
+    const file = '/app/config/settings.json';
+    if (fs.realpathSync(file)!==file || !fs.lstatSync(file).isFile() || fs.statSync(file).size>1048576) throw Error();
+    const key = JSON.parse(fs.readFileSync(file,'utf8')).main.apiKey;
+    if (typeof key!=='string' || !/^[!-~]{16,256}$/.test(key)) throw Error();
+    const url = new URL('http://127.0.0.1:5055/api/v1/'+path);
+    url.search = new URLSearchParams(query || {}).toString();
+    const res = await fetch(url,{method,redirect:'error',signal:AbortSignal.timeout(12000),
+        headers:{'X-Api-Key':key,'Content-Type':'application/json'},
+        body:body===null ? undefined : JSON.stringify(body)});
+    const result = res.ok && res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+    process.stdout.write(JSON.stringify({status:res.status,result},['status','result','results','records',...fields]));
+}
+run().catch(()=>process.exit(1));
+"""
+
+
+def seerr_request(method, path, query, body):
+    docker = [accounts.DOCKER, '--context', 'desktop-linux']
+    options = dict(text=True, timeout=18, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    template = '{{.Id}} {{.Image}} {{range .Mounts}}{{if eq .Destination "/app/config"}}{{.Name}}{{end}}{{end}}'
+    identity = subprocess.check_output(docker + ['inspect', '--format', template, 'seerr'], **options)
+    cid, image, volume = identity.split()
+    if image != SEERR_IMAGE or volume != 'local-seerr-data' or not re.fullmatch('[0-9a-f]{64}', cid):
+        raise ToolError('Seerr image or configuration volume changed. Check the local binding.')
+    payload = dict(method=method, path=path, query=query, body=body, fields=sorted(PUBLIC))
+    data = json.loads(subprocess.check_output(
+        docker + ['exec', '-i', '--user', 'node:node', cid, 'node', '-e', SEERR_CLIENT],
+        input=json.dumps(payload), **options))
+    if not 200 <= data['status'] < 300:
+        raise ToolError(f"Seerr returned HTTP {data['status']}. Check the operation.")
+    return data
+
+
 def request(service, method, path, query=None, body=None):
     try:
+        if service == 'seerr':
+            return seerr_request(method, path, query, body)
         token = accounts.access(service)
         with accounts.http(service) as client:
             payload = {'data': body} if service == 'qbittorrent' else {'json': body}
@@ -63,7 +112,11 @@ def request(service, method, path, query=None, body=None):
                                       headers=accounts.headers(service, token))
             response.raise_for_status()
             result = response.json() if 'json' in response.headers.get('content-type', '') and response.content else None
+            if service == 'qbittorrent' and path in ('app/version', 'app/webapiVersion', 'transfer/speedLimitsMode'):
+                result = response.text.strip()[:40]
             return dict(status=response.status_code, result=project(result))
+    except ToolError:
+        raise
     except accounts.httpx.HTTPStatusError as exc:
         raise ToolError(f'{service} returned HTTP {exc.response.status_code}. Check sign-in and parameters.') from None
     except Exception:
@@ -73,7 +126,7 @@ def request(service, method, path, query=None, body=None):
 @mcp.tool(annotations=READ)
 def services() -> dict:
     """Local API resources and saved sign-in availability. Use homelab_components for live inventory."""
-    result = {name: dict(auth='local configuration' if name in accounts.ARR else
+    result = {name: dict(auth='local configuration' if name in accounts.ARR or name == 'seerr' else
                        'saved' if accounts.stored(name) else 'sign-in needed', resources=resources.split())
             for name, resources in {**RESOURCES, 'kuma': 'monitor maintenance'}.items()}
 
@@ -85,6 +138,8 @@ def services() -> dict:
 def resource_path(service, resource, item):
     if service not in RESOURCES or resource not in RESOURCES[service].split():
         raise ToolError('Choose an API collection from services.')
+    if item and service == 'qbittorrent':
+        raise ToolError('Use query or body parameters for qBittorrent.')
     if item and not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', item):
         raise ToolError('Expected a single record ID.')
     return resource + ('/' + item if item else '')
@@ -94,8 +149,10 @@ def resource_path(service, resource, item):
 def service_read(service: str, resource: str, item: str = '', query: dict[str, str] | None = None) -> dict:
     """Read safe fields from a collection listed by services, optionally by ID. npm = Nginx Proxy Manager."""
     path = resource_path(service, resource, item)
-    if path in ('containers/watch', 'Library/scan', 'Library/Refresh', 'torrents/start', 'torrents/stop',
-                    'torrents/recheck', 'torrents/reannounce'):
+    if (path in ('containers/watch', 'Library/scan', 'Library/Refresh', 'ScheduledTasks/Running')
+            or service == 'qbittorrent' and resource not in (
+                'app/version', 'app/webapiVersion', 'app/preferences', 'torrents/info', 'torrents/categories',
+                'transfer/info', 'transfer/getSpeedLimits', 'transfer/speedLimitsMode')):
         raise ToolError('Use service_change for this operation.')
     return request(service, 'GET', path, query)
 
@@ -106,6 +163,8 @@ def service_change(service: str, resource: str, method: Literal['POST', 'PUT', '
                    query: dict[str, str] | None = None) -> dict:
     """Native API change using a collection from services and optional ID. No secrets. POST actions include npm enable/disable or seerr approve/decline."""
     path = resource_path(service, resource, item)
+    if service == 'qbittorrent' and method != 'POST':
+        raise ToolError('Use POST for qBittorrent changes.')
     if action:
         allowed = {'wud': ('watch', 'snooze'), 'npm': ('enable', 'disable', 'renew'), 'seerr': ('approve', 'decline', 'retry'),
                    'audiobookshelf': ('scan',), 'jellyfin': ('Refresh',)}
@@ -211,3 +270,39 @@ def ollama(view: Literal['tags', 'ps'] = 'ps') -> list[dict]:
     response = accounts.httpx.get('http://127.0.0.1:11434/api/' + view, trust_env=False, timeout=10)
     return [{k: row[k] for k in ('name', 'size', 'size_vram', 'expires_at', 'context_length') if k in row}
             for row in response.raise_for_status().json()['models']]
+
+
+@mcp.tool(annotations=READ)
+def check_services(service: str = '') -> dict:
+    """Check each native connection with a live read. No changes to service settings. Use fleet for container coverage."""
+    names = [*RESOURCES, 'kuma', 'nextcloud', 'ollama']
+    if service and service not in names:
+        raise ToolError('Choose a name from services.')
+
+    def check(name):
+        try:
+            if name == 'kuma':
+                kuma_call('getMonitorList')
+            elif name == 'nextcloud':
+                if not nextcloud()['installed']:
+                    return 'not installed'
+            elif name == 'ollama':
+                ollama()
+            else:
+                if name not in accounts.ARR and name != 'seerr' and not accounts.stored(name):
+                    return 'sign-in needed'
+                path = accounts.APIS[name][2]
+                if name == 'qbittorrent':
+                    path = 'transfer/info'
+                result = request(name, 'GET', path)
+                if not isinstance(result['result'], (dict, list)):
+                    return 'unexpected response'
+            return 'read verified'
+        except ToolError as exc:
+            return str(exc) if str(exc).startswith(('Check ', 'Seerr ', name + ' returned HTTP')) else 'read failed'
+        except Exception:
+            return 'read failed'
+
+    selected = [service] if service else names
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(selected, pool.map(check, selected)))

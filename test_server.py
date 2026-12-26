@@ -39,6 +39,17 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                 server.services.resource_path('npm', resource, '')
         self.assertEqual(server.services.project({'name': 'ok', 'password': 'private', 'token': 'private'}), {'name': 'ok'})
 
+    def test_service_authentication(self):
+        accounts = server.services.accounts
+        self.assertIn('Token="example"', accounts.headers('jellyfin', 'example')['Authorization'])
+        self.assertEqual(accounts.headers('qbittorrent', 'qbt_example')['Authorization'], 'Bearer qbt_example')
+        for endpoint in ('torrents/stop', 'app/setPreferences', 'transfer/toggleSpeedLimitsMode'):
+            with self.assertRaisesRegex(ToolError, 'service_change'):
+                server.services.service_read('qbittorrent', endpoint)
+        with patch.object(server.services, 'seerr_request', return_value={'status': 200}) as local:
+            server.services.service_read('seerr', 'request', '7')
+            local.assert_called_once_with('GET', 'request/7', None, None)
+
     async def test_stdio(self):
         params = StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))])
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
