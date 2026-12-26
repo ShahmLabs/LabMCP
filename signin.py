@@ -7,6 +7,12 @@ import accounts as a
 
 
 def login(name, user, password):
+    if name == 'dockge':
+        with a.socket_client(5001) as client:
+            result = client.call('login', dict(username=user, password=password), timeout=10)
+            if not result.get('ok'):
+                raise ValueError('Dockge rejected the login')
+        return
     if name in ('npm', 'kuma'):
         a.enroll(name, user, password, '')
         return

@@ -142,7 +142,7 @@ def dockge_stacks() -> list[dict]:
             ready.set()
 
     with accounts.socket_client(5001, receive) as client:
-        result = client.call('login', {k: login[k] for k in ('username', 'password')}, timeout=10)
+        result = client.call('login', dict(username=login['user'], password=login['password']), timeout=10)
         if not result.get('ok') or not ready.wait(10):
             raise ToolError('Dockge sign-in or inventory failed.')
     return sorted(stacks, key=lambda row: row['name'])
