@@ -14,7 +14,7 @@ import httpx
 from accounts import DOCKER
 from services import mcp, READ, WRITE, occ
 
-POSTGRES = ('databases-postgres-1', 'artex-postgres-1', 'nextcloud-aio-database')
+POSTGRES = ('databases-postgres-1', 'artex-db', 'nextcloud-aio-database')
 REDIS = ('databases-redis-1', 'nextcloud-aio-redis')
 MARIA = 'photoprism-mariadb'
 DATABASES = (*POSTGRES, *REDIS, MARIA)
@@ -111,7 +111,7 @@ PROBES = {
                                   's=json.load(open("/state/kuma-scan.json"));'
                                   'print(json.dumps({"started":d["started_at"],"seen":len(d["seen"]),'
                                   '"scan":{k:s.get(k) for k in ("reported_day","status","watched","errors","level")}}))'),
-    'artex-artex-runner-1': ('sh', '-c', 'curl -fsS --max-time 6 -H "Authorization: Bearer $ARTEX_RUNNER_TOKEN" '
+    'artex-runner': ('sh', '-c', 'curl -fsS --max-time 6 -H "Authorization: Bearer $ARTEX_RUNNER_TOKEN" '
                             'http://127.0.0.1:8789/v1/health >/dev/null'),
     'nextcloud-aio-collabora': ('/usr/bin/coolwsd', '--probe', '--use-env-vars'),
     **{f'nextcloud-aio-{name}': ('/healthcheck.sh',) for name in ('apache', 'notify-push', 'imaginary', 'mastercontainer')},
@@ -121,7 +121,7 @@ PROBES = {
 @mcp.tool(annotations=READ)
 def component_probe(container: str) -> dict:
     """Check a sidecar directly. CoreDNS resolves a lab name, RustDesk checks listeners, Whisper checks readiness, WUD reports watcher counts."""
-    if container == 'artex-artex-1':
+    if container == 'artex-web':
         result = httpx.get('http://127.0.0.1:8787/api/health', trust_env=False, timeout=6).raise_for_status()
         return {'ok': result.json()['ok'] is True}
     if container not in PROBES:

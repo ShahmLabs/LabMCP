@@ -138,7 +138,7 @@ def native_coverage() -> dict:
     groups = {}
     for row in containers():
         name = row['name']
-        fallback = 'probe only' if name in native.PROBES or name == 'artex-artex-1' else 'no native adapter'
+        fallback = 'probe only' if name in native.PROBES or name == 'artex-web' else 'no native adapter'
         groups.setdefault(routes.get(name, fallback), []).append(name)
     return groups
 

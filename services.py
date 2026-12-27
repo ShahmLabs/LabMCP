@@ -167,7 +167,7 @@ def services() -> dict:
         actions = ('vacuum analyze checkpoint' if name in native.POSTGRES else
                    'snapshot rewrite-aof' if name in native.REDIS else 'check-tables analyze')
         result[name] = dict(operations=['database_status', 'database_maintenance'], actions=actions.split())
-    result['component_probe'] = dict(containers=[*native.PROBES, 'artex-artex-1'])
+    result['component_probe'] = dict(containers=[*native.PROBES, 'artex-web'])
     result['ollama']['operations'].extend(['ollama_backend', 'ollama_model'])
     result['ollama']['backends'] = native.OLLAMA
     result['rustdesk'] = dict(operations=['rustdesk_settings', 'rustdesk_configure'])
@@ -325,7 +325,7 @@ def ollama(view: Literal['tags', 'ps'] = 'ps') -> list[dict]:
 def check_services(service: str = '') -> dict:
     """Check each native connection with a live read. No changes to service settings. Use fleet for container coverage."""
     import native
-    names = [*RESOURCES, 'dockge', 'kuma', 'nextcloud', 'ollama', 'rustdesk', 'whispersubs', *native.OLLAMA[1:], *native.DATABASES, *native.PROBES, 'artex-artex-1']
+    names = [*RESOURCES, 'dockge', 'kuma', 'nextcloud', 'ollama', 'rustdesk', 'whispersubs', *native.OLLAMA[1:], *native.DATABASES, *native.PROBES, 'artex-web']
     if service and service not in names:
         raise ToolError('Choose a name from services.')
 
@@ -333,7 +333,7 @@ def check_services(service: str = '') -> dict:
         try:
             if name in native.DATABASES:
                 native.database_status(name)
-            elif name in native.PROBES or name == 'artex-artex-1':
+            elif name in native.PROBES or name == 'artex-web':
                 report = native.component_probe(name)
                 if report.get('ok') is False or report.get('status', 'ok') != 'ok':
                     return 'probe failed'
