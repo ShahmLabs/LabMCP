@@ -69,6 +69,9 @@ def verify(model, rows):
         require(all(env.get(k) == str(v).replace('$$', '$') for k, v in service.get('environment', {}).items()
                     if v is not None), 'environment')
         nets = {model['networks'][n]['name'] for n in service.get('networks', {})}
+        if service.get('network_mode') == 'none':
+            require(not nets and row['HostConfig']['NetworkMode'] == 'none', 'offline network mode')
+            nets = {'none'}
         require(nets == set(row['NetworkSettings']['Networks']), 'networks')
         ports = sorted((p.get('host_ip', ''), str(p['published']), str(p['target']) + '/' + p.get('protocol', 'tcp'))
                        for p in service.get('ports', []))
