@@ -3,7 +3,10 @@ from getpass import getpass
 import hashlib
 import sys
 
-import accounts as a
+if __package__:
+    from . import accounts as a
+else:
+    import accounts as a
 
 
 def login(name, user, password):

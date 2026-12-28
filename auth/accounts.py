@@ -201,7 +201,7 @@ def session_lock(service):
 
 
 def reconnect(service, previous):
-    import signin
+    from auth import signin
     if service not in LOGIN:
         raise ValueError('Manual authorization required')
     with session_lock(service):

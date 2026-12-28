@@ -335,7 +335,8 @@ def check_services(service: str = '') -> dict:
                 native.database_status(name)
             elif name in native.PROBES or name == 'artex-web':
                 report = native.component_probe(name)
-                if report.get('ok') is False or report.get('status', 'ok') != 'ok':
+                healthy = ('ok', 'idle') if name.startswith('local-whispersubs-') else ('ok',)
+                if report.get('ok') is False or report.get('status', 'ok') not in healthy:
                     return 'probe failed'
                 if report.get('scan', {}).get('errors'):
                     return 'probe verified with scan warnings'

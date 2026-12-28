@@ -71,10 +71,17 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
     def test_binding_change_blocks_password(self):
         a = server.services.accounts
         with patch.object(a, 'stored', side_effect=[{}, {'image': 'previous'}]), \
-                patch.object(a, 'binding', return_value='new'), patch('signin.login') as login:
+                patch.object(a, 'binding', return_value='new'), patch('auth.signin.login') as login:
             with self.assertRaisesRegex(ValueError, 'authorization'):
                 a.reconnect('wud', None)
             login.assert_not_called()
+
+    def test_whisper_probe_status(self):
+        for name in ('local-whispersubs-gpu-worker', 'local-whispersubs-chunk-proxy'):
+            with patch.object(server.native, 'component_probe') as probe:
+                for state, expected in [('idle', 'probe verified'), ('error', 'probe failed')]:
+                    probe.return_value = {'status': state}
+                    self.assertEqual(server.services.check_services(name)[name], expected)
 
     def test_native_limits(self):
         with patch.object(server.native, 'execute') as execute:
