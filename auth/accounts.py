@@ -1,5 +1,6 @@
 """Windows-only credentials for local service APIs. Never return secrets to MCP."""
 from contextlib import contextmanager
+import os
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ import win32cred
 import win32event
 
 ARR = {'sonarr': 8989, 'radarr': 7878, 'lidarr': 8686, 'prowlarr': 9696}
+DOCKER_ROOT = Path(os.environ.get('LABMCP_DOCKER_ROOT', 'D:/Docker'))
 DOCKER = r'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 
 
@@ -31,7 +33,7 @@ def arr_access(service):
                                             text=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW).strip().split(' ', 1)
     address = subprocess.check_output(command + ['port', name, str(port) + '/tcp'],
                                       text=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW).strip()
-    folder = Path('D:/Docker/Volumes') / service
+    folder = DOCKER_ROOT / 'Volumes' / service
     path = folder / 'config.xml'
     if (not json.loads(image).startswith('lscr.io/linuxserver/' + service + '@sha256:')
             or Path(mount) != folder or address != f'127.0.0.1:{APIS[service][0]}'

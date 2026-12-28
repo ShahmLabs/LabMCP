@@ -10,10 +10,10 @@ import sys
 from tempfile import NamedTemporaryFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import accounts
+from auth import accounts
 
 DOCKER = r'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
-ROOT = Path('D:/Docker/DockgeStacks')
+ROOT = accounts.DOCKER_ROOT / 'DockgeStacks'
 STATE = Path(os.environ['LOCALAPPDATA']) / 'LabMCP/dockge-sync.json'
 PROJECT = 'com.docker.compose.'
 MOUNT = '/run/desktop/mnt/host/'
@@ -105,8 +105,8 @@ def render(name, ids, prior, container):
         files.pop()
     for file in [directory, *map(Path, files)]:
         require(file.is_absolute() and not str(file).startswith('\\\\') and
-                any(file.resolve().is_relative_to(root) for root in (Path('D:/Docker'), Path.home() / 'Documents',
-                                                                    Path('D:/Projects'), Path.home() / 'Desktop/Repositories')), 'source path')
+                any(file.resolve().is_relative_to(root) for root in (accounts.DOCKER_ROOT, Path.home() / 'Documents',
+                                                                    Path(os.environ.get('LABMCP_PROJECTS', 'D:/Projects')), Path.home() / 'Desktop/Repositories')), 'source path')
     args = [part for f in files for part in ('-f', f)]
     model = json.loads(docker('compose', '-p', name, '--project-directory', str(directory), *args,
                               'config', '--format', 'json'))

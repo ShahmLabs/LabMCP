@@ -11,7 +11,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import PositiveInt
 
-import accounts
+from auth import accounts
 
 mcp = FastMCP('Services')
 READ = ToolAnnotations(readOnlyHint=True)
@@ -162,7 +162,7 @@ def services() -> dict:
                             operations=['dockge_stacks'])
     result.update(nextcloud=dict(auth='local occ', operations=['nextcloud', 'nextcloud_change']),
                   ollama=dict(auth='AWAC gateway', operations=['ollama', 'awac_status', 'awac_set_27b']))
-    import native
+    from providers import native
     for name in native.DATABASES:
         actions = ('vacuum analyze checkpoint' if name in native.POSTGRES else
                    'snapshot rewrite-aof' if name in native.REDIS else 'check-tables analyze')
@@ -324,7 +324,7 @@ def ollama(view: Literal['tags', 'ps'] = 'ps') -> list[dict]:
 @mcp.tool(annotations=READ)
 def check_services(service: str = '') -> dict:
     """Check each native connection with a live read. No changes to service settings. Use fleet for container coverage."""
-    import native
+    from providers import native
     names = [*RESOURCES, 'dockge', 'kuma', 'nextcloud', 'ollama', 'rustdesk', 'whispersubs', *native.OLLAMA[1:], *native.DATABASES, *native.PROBES, 'artex-web']
     if service and service not in names:
         raise ToolError('Choose a name from services.')

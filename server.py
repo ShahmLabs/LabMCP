@@ -22,8 +22,8 @@ from pydantic import Field
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import awac
-import services
-import native
+from providers import services
+from providers import native
 
 
 def load_hlv():

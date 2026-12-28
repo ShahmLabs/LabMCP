@@ -11,8 +11,8 @@ from typing import Literal
 from mcp.server.fastmcp.exceptions import ToolError
 
 import httpx
-from accounts import DOCKER
-from services import mcp, READ, WRITE, occ
+from auth.accounts import DOCKER, DOCKER_ROOT
+from providers.services import mcp, READ, WRITE, occ
 
 POSTGRES = ('databases-postgres-1', 'artex-db', 'nextcloud-aio-database')
 REDIS = ('databases-redis-1', 'nextcloud-aio-redis')
@@ -186,7 +186,7 @@ def ollama_model(container: Literal['ollama', 'ollama-cpu'], action: Literal['pu
     return ollama_backend(container)
 
 
-WHISPER = Path('D:/Docker/Compose/whispersubs-worker')
+WHISPER = DOCKER_ROOT / 'Compose/whispersubs-worker'
 WHISPER_FILES = ('compose.yaml', 'compose.chunk.yaml')
 WHISPER_FIELDS = {
     'WHISPER_IDLE_MINUTES': (0, 0, 1440), 'WHISPER_MAX_LEN': (0, 0, 500),
@@ -252,7 +252,7 @@ def save_compose(folder, names, project, files, index, content):
         staging.unlink(missing_ok=True)
 
 
-RUST = Path('D:/Docker/RustDesk')
+RUST = DOCKER_ROOT / 'RustDesk'
 RUST_FILES = ('compose.yaml', 'compose.security.yaml', 'rustdesk.health.json')
 
 
