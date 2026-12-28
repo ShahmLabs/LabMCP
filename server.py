@@ -40,7 +40,7 @@ def load_hlv():
     if entry.resolve(strict=True) != entry:
         raise RuntimeError('Linked HLV entry')
     files = state['releases'][active]
-    if files['mcp-requirements.txt'].upper() != '7A4C6E6E5D09224895C94B315A51EEF160D1CB11F6262A1B447EA64B3332AB56':
+    if files['mcp-requirements.txt'].upper() != '1B5EC4B2CB81B43C3448C3C542A5D1E398DD3596A5AD2DE8D9D928947F5F5E36':
         raise RuntimeError('Review updated HLV dependencies')
     data = entry.read_bytes()
     if hashlib.sha256(data).hexdigest() != files[entry.name].lower():
