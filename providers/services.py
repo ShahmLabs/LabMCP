@@ -161,7 +161,7 @@ def services() -> dict:
     result['dockge'] = dict(auth='saved' if accounts.stored('login/dockge') else 'sign-in needed',
                             operations=['dockge_stacks'])
     result.update(nextcloud=dict(auth='local occ', operations=['nextcloud', 'nextcloud_change']),
-                  ollama=dict(auth='AWAC gateway', operations=['ollama', 'awac_status', 'awac_set_27b']))
+                  ollama=dict(auth='AWAC gateway', operations=['ollama', 'awac_status', 'awac_set_27b', 'awac_set_35b']))
     from providers import native
     for name in native.DATABASES:
         actions = ('vacuum analyze checkpoint' if name in native.POSTGRES else
@@ -315,7 +315,7 @@ def nextcloud_change(action: Literal['enable', 'disable', 'maintenance-on', 'mai
 
 @mcp.tool(annotations=READ)
 def ollama(view: Literal['tags', 'ps'] = 'ps') -> list[dict]:
-    """Models available (tags) or resident (ps) via the local AWAC gateway. For residency changes see awac_set_27b."""
+    """Models available (tags) or resident (ps) via the local AWAC gateway. For residency changes see awac_set_27b or awac_set_35b."""
     response = accounts.httpx.get('http://127.0.0.1:11434/api/' + view, trust_env=False, timeout=10)
     return [{k: row[k] for k in ('name', 'size', 'size_vram', 'expires_at', 'context_length') if k in row}
             for row in response.raise_for_status().json()['models']]

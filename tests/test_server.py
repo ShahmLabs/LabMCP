@@ -33,6 +33,36 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             confirm.assert_called_once_with('LabMCP · Allow service_change?', args)
             send.assert_called_once_with('npm', 'POST', 'nginx/proxy-hosts/5/disable', None, None)
 
+    async def test_coding_model_commands(self):
+        with patch.object(server.hlv, 'desktop_confirm', return_value=True), \
+                patch.object(server.awac, '_request', return_value={'accepted': True}) as send:
+            for model, context, command in (
+                    ('35b', None, 'residency-load-qwen4'),
+                    ('35b', 131072, 'residency-load-qwen4'),
+                    ('35b', 65536, 'residency-load-qwen4-64k'),
+                    ('27b', 131072, 'residency-load-128k')):
+                args = {'action': 'load', 'context': context}
+                await server.invoke('awac_set_' + model, args, None, 'change')
+                send.assert_called_once_with('AWAC-Production', command, timeout=12)
+                send.reset_mock()
+            active = {'state': 'loaded', 'target': 'large', 'qwen4': True}
+            with patch.object(server.awac, '_residency_progress', return_value=active):
+                with self.assertRaises(ValueError):
+                    server.awac.awac_set_27b('unload')
+                send.assert_not_called()
+                server.awac.awac_set_35b('unload')
+                send.assert_called_once_with('AWAC-Production', 'residency-unload', timeout=12)
+
+    def test_35b_wait_checks_identity(self):
+        awac = server.awac
+        active = {'state': 'loaded', 'context': 131072, 'qwen4': True}
+        row = {'device': 'CUDA0', 'context_length': 131072, 'digest': awac.CODING_DIGESTS['35b']}
+        with patch.object(awac, '_residency_progress', return_value=active), \
+                patch.object(awac, '_resident_models', return_value={awac.MODELS['35b']: row}):
+            self.assertEqual(awac.awac_wait_for_state('loaded', 131072, 1, '35b')['outcome'], 'reached')
+            row['digest'] = awac.CODING_DIGESTS['27b']
+            self.assertEqual(awac.awac_wait_for_state('loaded', 131072, 1, '35b')['outcome'], 'timeout')
+
     def test_api_boundary(self):
         for resource in ('../tokens', '//other', 'nginx/proxy-hosts/../users'):
             with self.assertRaises(ToolError):

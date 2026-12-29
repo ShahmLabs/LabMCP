@@ -130,7 +130,7 @@ def native_coverage() -> dict:
     routes.update({
         'dockge': 'dockge_stacks (read only)', 'local-uptime-kuma': 'kuma_change', 'qbittorrent': 'service_change/qbittorrent',
         'seerr': 'service_change/seerr', 'private-coredns': 'homelab_preview_dns',
-        'awac-gateway': 'awac_set_27b', 'rustdesk-hbbs': 'rustdesk_configure',
+        'awac-gateway': 'awac_set_27b / awac_set_35b', 'rustdesk-hbbs': 'rustdesk_configure',
         'local-whispersubs-gpu-worker': 'whisper_configure', 'local-whispersubs-chunk-proxy': 'whisper_configure',
         'nextcloud-aio-nextcloud': 'nextcloud_change', 'nextcloud-aio-notify-push': 'nextcloud_maintenance/reset-push',
         'nextcloud-aio-collabora': 'nextcloud_maintenance/activate-office',

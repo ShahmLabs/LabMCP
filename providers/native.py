@@ -165,7 +165,7 @@ def ollama_backend(container: Literal['ollama', 'ollama-cpu']) -> dict:
 @mcp.tool(annotations=WRITE)
 def ollama_model(container: Literal['ollama', 'ollama-cpu'], action: Literal['pull', 'copy', 'remove', 'stop'],
                  model: str, destination: str = '') -> dict:
-    """Manage local models. Pull accepts official library names. Copy to a new tag. AWAC-owned models stay under awac_set_27b."""
+    """Manage local models. Pull accepts official library names. Copy to a new tag. AWAC-owned models stay under awac_set_27b or awac_set_35b."""
     from awac import MODELS
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]*(?::[a-zA-Z0-9_.-]+)?', model):
         raise ToolError('Use a local library model name and optional tag.')

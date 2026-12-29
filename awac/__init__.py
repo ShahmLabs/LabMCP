@@ -21,11 +21,15 @@ from pydantic import Field
 AWAC_ROOT = Path(r'C:\Program Files\HomeLab\AWAC\Controller')
 OLLAMA_HTTPS = 'https://ollama.lab.home.arpa'
 OLLAMA_LOOPBACK = 'http://127.0.0.1:11434'
-MODEL_27B_DIGEST = 'b0ea21f0484288689102d58e3ac3f45528dd5b42441627b4cab1df027d6aa10b'
+CODING_DIGESTS = {
+    '27b': 'b0ea21f0484288689102d58e3ac3f45528dd5b42441627b4cab1df027d6aa10b',
+    '35b': '40c7bdd2fd62becb73f69e1a2b921892047deff976376091ceba6419f8064e01',
+}
 WaitSeconds = Annotated[int, Field(strict=True, ge=1, le=240)]
 MODELS = {
     '4b': 'qwen3.5:4b-q4_K_M',
     '27b': 'DavidAU/Qwen3.8-27B-Turbo-Fable-Cold-Fusion:iq4_xs',
+    '35b': 'OS-Software/Qwen4-35B-A3B-Heretic-v3:ud-iq4_xs',
 }
 mcp = FastMCP('AWAC')
 sys.path.insert(0, str(AWAC_ROOT))
@@ -182,18 +186,41 @@ def awac_desktop_startup_status() -> dict[str, Any]:
 def awac_set_27b(action: Literal['load', 'unload'], context: Literal[65536, 131072] | None = None,
                  wait_timeout_seconds: WaitSeconds | None = None) -> dict[str, Any]:
     """Queue one 27B load or unload in Normal mode. Optionally wait 1 to 240 seconds after acceptance."""
+    return _set_coding_model('27b', action, context, wait_timeout_seconds)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
+def awac_set_35b(action: Literal['load', 'unload'], context: Literal[65536, 131072] | None = None,
+                 wait_timeout_seconds: WaitSeconds | None = None) -> dict[str, Any]:
+    """Load Qwen4 35B at 64K or 128K (default), or unload it. Optionally wait up to 240 seconds."""
+    return _set_coding_model('35b', action, context, wait_timeout_seconds)
+
+
+def _set_coding_model(model, action, context, wait_timeout_seconds):
     if action not in ('load', 'unload'):
         raise ValueError('Choose load or unload')
     if context is not None and (action != 'load' or context not in (65536, 131072)):
-        raise ValueError('Choose 64K or 128K only when loading 27B')
+        raise ValueError('Choose 64K or 128K only when loading a model')
     if wait_timeout_seconds is not None:
         _validate_wait_timeout(wait_timeout_seconds)
-    suffix = f'-{context // 1024}k' if context is not None else ''
-    receipt = _request('AWAC-Production', 'residency-' + action + suffix, timeout=12)
+    if action == 'unload':
+        # AWAC has one shared unload command for all models.
+        current = _residency_progress(timeout=4)
+        if current.get('state') != 'unloaded' and (
+                current.get('target') != 'large' or bool(current.get('qwen4')) != (model == '35b')):
+            raise ValueError('Select the currently active coding model to unload')
+        command = 'residency-unload'
+    elif model == '35b':
+        context = context or 131072
+        command = 'residency-load-qwen4-64k' if context == 65536 else 'residency-load-qwen4'
+    else:
+        command = 'residency-load' + (f'-{context // 1024}k' if context is not None else '')
+    receipt = _request('AWAC-Production', command, timeout=12)
     if wait_timeout_seconds is None or receipt.get('accepted') is not True:
         return receipt
     target = 'loaded' if action == 'load' else 'unloaded'
-    return {**receipt, 'wait': _wait_for_state(target, context, wait_timeout_seconds, accepted_load=action == 'load')}
+    return {**receipt, 'wait': _wait_for_state(target, context, wait_timeout_seconds, model=model,
+                                               accepted_load=action == 'load')}
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
@@ -248,16 +275,16 @@ def _validate_wait_timeout(timeout_seconds: int) -> None:
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
 def awac_wait_for_state(target: Literal['loaded', 'unloaded'],
                         context: Literal[65536, 131072] | None = None,
-                        timeout_seconds: WaitSeconds = 60) -> dict[str, Any]:
-    """Wait for verified 27B residency, a failure, or a timeout of 1 to 240 seconds. This call queues no changes."""
+                        timeout_seconds: WaitSeconds = 60, model: Literal['27b', '35b'] = '27b') -> dict[str, Any]:
+    """Wait for verified 27B or Qwen4 35B residency, a failure, or a timeout of 1 to 240 seconds. This call queues no changes."""
     if target not in ('loaded', 'unloaded') or (context is not None and (target != 'loaded' or context not in (65536, 131072))):
         raise ValueError('Choose loaded or unloaded and optionally a 64K or 128K load context')
     _validate_wait_timeout(timeout_seconds)
-    return _wait_for_state(target, context, timeout_seconds)
+    return _wait_for_state(target, context, timeout_seconds, model=model)
 
 
 def _wait_for_state(target: str, context: int | None, timeout_seconds: int, *,
-                    accepted_load: bool = False) -> dict[str, Any]:
+                    model: str, accepted_load: bool = False) -> dict[str, Any]:
     opener = build_opener(ProxyHandler({}), NoRedirect)
     deadline = time.monotonic() + timeout_seconds
     result: dict[str, Any] = {'outcome': 'timeout', 'target': target, 'requested_context': context,
@@ -276,11 +303,11 @@ def _wait_for_state(target: str, context: int | None, timeout_seconds: int, *,
             if target == 'loaded' and observed_load and state == 'unloaded' and not residency.get('pressure_hold'):
                 return {**result, 'outcome': 'failed', 'reason': 'observed_load_ended_unloaded'}
             if state == target and (remaining := deadline - time.monotonic()) > 0:
-                row = _resident_models(opener, base_url=OLLAMA_LOOPBACK, timeout=min(4, remaining)).get(MODELS['27b'])
+                row = _resident_models(opener, base_url=OLLAMA_LOOPBACK, timeout=min(4, remaining)).get(MODELS[model])
                 result['model'] = {key: row.get(key) for key in ('digest', 'device', 'context_length', 'residency_epoch')} if row else None
                 if target == 'unloaded' and row is None:
                     return {**result, 'outcome': 'reached'}
-                if (target == 'loaded' and row and row.get('digest') == MODEL_27B_DIGEST
+                if (target == 'loaded' and row and row.get('digest') == CODING_DIGESTS[model]
                         and row.get('device') == 'CUDA0' and row.get('context_length') == residency.get('context')
                         and row['context_length'] in (65536, 131072) and context in (None, row['context_length'])):
                     return {**result, 'outcome': 'reached'}
@@ -357,7 +384,7 @@ def _probe_https(model: str, context_probe: str | None = None, *, request_27b=Fa
     if request_27b:
         after_models = _resident_models(opener)
         large, small = after_models.get(name), after_models.get(MODELS['4b'])
-        if (set(after_models) != set(MODELS.values()) or large['device'] != 'CUDA0'
+        if (set(after_models) != {MODELS['4b'], name} or large['device'] != 'CUDA0'
                 or not re.fullmatch(r'Vulkan[0-9]+', small['device'])
                 or large['residency_epoch'] != small['residency_epoch']
                 or large['residency_epoch'] <= before['residency_epoch']
@@ -380,10 +407,10 @@ def _probe_https(model: str, context_probe: str | None = None, *, request_27b=Fa
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
-def awac_probe_https(model: Literal['4b', '27b']) -> dict[str, Any]:
+def awac_probe_https(model: Literal['4b', '27b', '35b']) -> dict[str, Any]:
     """Check residency, then verify a fixed HTTPS chat and the model's placement after ingress opens."""
     if model not in MODELS:
-        raise ValueError('Choose 4b or 27b')
+        raise ValueError('Choose 4b, 27b or 35b')
     return _probe_https(model)
 
 
@@ -420,11 +447,12 @@ def awac_probe_4b_compatibility(device: Literal['rtx', 'intel'] = 'rtx') -> dict
         if set(before) != {name} or before[name]['device'] != 'CUDA0':
             raise RuntimeError('RTX compatibility checks require RTX 4B alone')
     else:
-        large = before.get(MODELS['27b'])
-        if (set(before) != set(MODELS.values()) or not re.fullmatch(r'Vulkan[0-9]+', before[name]['device'])
+        coding = MODELS['35b' if status['residency'].get('qwen4') else '27b']
+        large = before.get(coding)
+        if (set(before) != {name, coding} or not re.fullmatch(r'Vulkan[0-9]+', before[name]['device'])
                 or large['device'] != 'CUDA0' or large['residency_epoch'] != before[name]['residency_epoch']
                 or large['expires_at'] != '9999-12-31T23:59:59Z'):
-            raise RuntimeError('Intel compatibility checks require Intel 4B and an unlimited RTX 27B lease')
+            raise RuntimeError('Intel compatibility checks require Intel 4B and an unlimited RTX 27B or 35B lease')
     epoch = before[name]['residency_epoch']
     timeout = 45 if device == 'rtx' else 180
 
@@ -506,14 +534,14 @@ def awac_benchmark_status() -> dict[str, Any]:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
-def awac_check_opencode_context() -> dict[str, Any]:
-    """Compare the live AWAC, Ollama and OpenCode 27B limits using the existing local service."""
+def awac_check_opencode_context(model: Literal['27b', '35b'] = '27b') -> dict[str, Any]:
+    """Compare the live AWAC, Ollama and OpenCode 27B or 35B limits using the existing local service."""
     result: dict[str, Any] = {'outcome': 'unavailable', 'awac': None, 'ollama': None, 'opencode': None}
     opener = build_opener(ProxyHandler({}), NoRedirect)
     try:
         residency = _residency_progress(timeout=4)
         result['awac'] = {'state': residency.get('state'), 'context': residency.get('context')}
-        row = _resident_models(opener, base_url=OLLAMA_LOOPBACK, timeout=4).get(MODELS['27b'])
+        row = _resident_models(opener, base_url=OLLAMA_LOOPBACK, timeout=4).get(MODELS[model])
         if row:
             result['ollama'] = {key: row.get(key) for key in ('context_length', 'digest', 'device', 'residency_epoch')}
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
@@ -534,7 +562,7 @@ def awac_check_opencode_context() -> dict[str, Any]:
             with opener.open(request, timeout=4) as response:
                 catalog = json.loads(response.read(1048576))['data']
             matches = [item['limit'] for item in catalog if item.get('providerID') == 'ollama'
-                       and item.get('id') == MODELS['27b']]
+                       and item.get('id') == MODELS[model]]
             if len(matches) == 1 and (expected not in (65536, 131072)
                     or all(matches[0].get(key) == expected for key in ('context', 'input'))):
                 break
@@ -547,8 +575,8 @@ def awac_check_opencode_context() -> dict[str, Any]:
         return {**result, 'reason': 'opencode_catalog_unavailable'}
 
     if residency.get('state') != 'loaded' or not row:
-        return {**result, 'reason': '27b_not_resident'}
-    if row.get('digest') != MODEL_27B_DIGEST or row.get('device') != 'CUDA0':
+        return {**result, 'reason': f'{model}_not_resident'}
+    if row.get('digest') != CODING_DIGESTS[model] or row.get('device') != 'CUDA0':
         return {**result, 'outcome': 'mismatch', 'reason': 'unexpected_resident_identity'}
     limits = (row.get('context_length'), result['opencode']['context'], result['opencode']['input'])
     if expected not in (65536, 131072) or any(limit != expected for limit in limits):
