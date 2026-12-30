@@ -1,6 +1,7 @@
 """LabMCP stdio entry point. Run using the isolated project interpreter."""
 from contextlib import closing
 from datetime import datetime, timezone
+import base64
 import hashlib
 import json
 import logging
@@ -15,6 +16,7 @@ from typing import Any, Literal
 
 import win32api
 import win32con
+import win32crypt
 import win32security
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -212,9 +214,46 @@ def homelab_saved_views(query: str = "", offset: int = 0) -> dict:
 
 @services.mcp.tool(annotations=services.READ)
 def homelab_note_index(component_id: str = "", offset: int = 0) -> dict:
-    """List components with Windows-protected notes, or check a specific HLV component ID. No note content is returned."""
-    ids = sorted(hlv.reference(uid) for uid in hlv.api("notes")["notes"])
-    return hlv.page([{"componentId": uid} for uid in ids if not component_id or uid == component_id], "", offset, 50)
+    """List component IDs and revisions for Windows-protected notes. No note text or labels are returned."""
+    rows = [{"componentId": hlv.reference(uid), "revision": hlv.reference(note["version"])}
+            for uid, note in hlv.api("notes")["notes"].items()]
+    rows.sort(key=lambda row: row["componentId"])
+    return hlv.page([row for row in rows if not component_id or row["componentId"] == component_id], "", offset, 50)
+
+
+@services.mcp.tool(annotations=services.WRITE)
+def homelab_write_note(component_id: str, action: Literal["create", "replace", "remove"],
+                        revision: str = "", text: str = "", family: str = "", zone: str = "", purpose: str = "") -> dict:
+    """Create, fully replace or remove a component note and topology labels. Use non-secret text only. Replace and remove require the current revision from homelab_note_index. Omitted labels are cleared."""
+    labels = {"Family": family.strip(), "Zone": zone.strip(), "Purpose": purpose.strip()}
+    if len(text) > 1024 or any(len(value) > 48 or "\n" in value or "\r" in value for value in labels.values()):
+        raise ToolError("Use up to 1024 note characters and 48 per single-line label.")
+    empty = not text.strip() and not any(labels.values())
+    if empty != (action == "remove"):
+        raise ToolError("Enter a note or label for create and replace. Omit all content for remove.")
+    rows = hlv.inventory(hlv.api("topology"))
+    uid = next((key for key, row in rows.items() if row["id"] == component_id), None)
+    if not uid:
+        raise ToolError("Unknown component. Refresh homelab_components.")
+    version = hlv.api("notes")["notes"].get(uid, {}).get("version", "")
+    if (action == "create" and (version or revision)) or (action != "create" and
+            (not version or revision != hlv.reference(version))):
+        raise ToolError("Note changed or missing. Check homelab_note_index before editing.")
+    sealed = ""
+    if action != "remove":
+        note = dict(name=rows[uid]["name"][:120], text=text)
+        note.update({key: value for key, value in labels.items() if value})
+        raw = json.dumps(note, ensure_ascii=False).encode()
+        protected = win32crypt.CryptProtectData(raw, None, uid.encode(), None, None, 1)
+        sealed = base64.b64encode(protected).decode("ascii")
+    result = hlv.api("notes", {"uid": uid, "version": version, "sealed": sealed})
+    return {"componentId": component_id, "revision": hlv.reference(result["version"]) if result["version"] else ""}
+
+
+@services.mcp.tool(annotations=services.WRITE)
+def homelab_stop_collector() -> dict:
+    """Request graceful shutdown of the HLV inventory collector. Live dashboard reads stop until homelab_start. HLV refuses while a change holds its lock."""
+    return hlv.fields(hlv.api("stop", {"stop": "HomelabVisualizer"}), "stopping")
 
 
 @services.mcp.tool(annotations=services.READ)

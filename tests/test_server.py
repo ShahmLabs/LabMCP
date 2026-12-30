@@ -314,6 +314,57 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ToolError):
                 server.homelab_runner_override(target)
 
+    async def test_collector_stop_is_an_approved_change_only(self):
+        with patch.object(server.hlv, "desktop_confirm", return_value=False) as approve, \
+                patch.object(server.hlv, "api", return_value={"stopping": True}) as api:
+            with self.assertRaisesRegex(ToolError, "declined"):
+                await server.invoke("homelab_stop_collector", {}, None, "change")
+            api.assert_not_called()
+            approve.return_value = True
+            self.assertEqual(await server.invoke("homelab_stop_collector", {}, None, "change"), {"stopping": True})
+            api.assert_called_once_with("stop", {"stop": "HomelabVisualizer"})
+
+    async def test_notes_require_approval_and_current_version(self):
+        uid = "monitor:example"
+        ref = server.hlv.reference(uid)
+        rows = {uid: dict(id=ref, name="Test monitor")}
+        args = dict(component_id=ref, action="create", text="Example", zone="Lab")
+        stored = {}
+        def api(route, body=None):
+            if route == "topology":
+                return {}
+            self.assertEqual(route, "notes")
+            if body is None:
+                return {"notes": stored}
+            self.assertEqual(body["uid"], uid)
+            self.assertEqual(body["version"], stored.get(uid, {}).get("version", ""))
+            if not body["sealed"]:
+                del stored[uid]
+                return {"version": ""}
+            version = "second" if stored else "first"
+            stored[uid] = dict(version=version, sealed=body["sealed"])
+            return {"version": version}
+        with patch.object(server.hlv, "desktop_confirm", return_value=False) as approve, \
+                patch.object(server.hlv, "inventory", return_value=rows), \
+                patch.object(server.hlv, "api", side_effect=api) as request:
+            with self.assertRaisesRegex(ToolError, "declined"):
+                await server.invoke("homelab_write_note", args, None, "change")
+            request.assert_not_called()
+            approve.return_value = True
+            saved = await server.invoke("homelab_write_note", args, None, "change")
+            indexed = server.homelab_note_index(ref)["rows"][0]
+            self.assertEqual(saved, indexed)
+            self.assertEqual(set(saved), {"componentId", "revision"})
+            self.assertNotIn("Example", stored[uid]["sealed"])
+            for change in (args, dict(args, action="replace"), dict(args, zone="x"*49)):
+                with self.assertRaises(ToolError):
+                    server.homelab_write_note(**change)
+            updated = server.homelab_write_note(ref, "replace", saved["revision"], purpose="Test")
+            with self.assertRaises(ToolError):
+                server.homelab_write_note(ref, "remove", saved["revision"])
+            self.assertEqual(server.homelab_write_note(ref, "remove", updated["revision"])["revision"], "")
+            self.assertEqual(stored, {})
+
     async def test_stdio(self):
         await self.check_stdio(StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))]))
         host = Path(server.__file__).parent / '.venv' / 'Scripts' / 'LabMCP.Server.exe'
