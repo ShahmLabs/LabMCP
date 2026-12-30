@@ -255,6 +255,33 @@ def homelab_remove_view(name: str) -> dict:
 
 
 @services.mcp.tool(annotations=services.READ)
+def homelab_draft_syntax(kind: Literal["compose", "inputs", "existing", "override", "settings"],
+                          text: str = Field(max_length=16384)) -> dict:
+    """Check a non-secret deployment draft with HLV. Reports syntax issues without echoing parsed settings. No save or deployment."""
+    result = hlv.api("deploy/syntax", {"kind": kind, "text": text})
+    return dict(valid="error" not in result, **hlv.fields(result, "line error"))
+
+
+@services.mcp.tool(annotations=services.READ)
+def homelab_runner_override(target: Literal["ollama/ollama", "ollama/ollama-cpu"],
+                             source: str = "", values: dict[str, str] | None = None) -> dict:
+    """List Ollama override choices. Then pass the returned source and selected values to get a verified Compose draft. No file, container or AWAC changes."""
+    editor = hlv.api("registry")["editors"].get(target, {})
+    choices = editor.get("overrideChoices")
+    if not choices or not editor.get("source"):
+        raise ToolError("No verified override choices. Refresh Docker and check the Ollama deployment map.")
+    if values is None:
+        return dict(source=editor["source"], choices=choices,
+                    mapped={k: v for k, v in editor["mapped"].items() if k in choices})
+    if source != editor["source"]:
+        raise ToolError("Runner or deployment map changed. Read the current choices and source again.")
+    if not values or any(v not in choices.get(k, ()) or v == editor["mapped"].get(k) for k, v in values.items()):
+        raise ToolError("Choose supported values that differ from the deployment map.")
+    result = hlv.api("compose/runner-override", dict(target=target, source=source, values=values))
+    return {"override": result["override"]}
+
+
+@services.mcp.tool(annotations=services.READ)
 def homelab_model_options(view: Literal["placement", "policy"] = "placement") -> dict:
     """Read HLV's available AWAC placement actions or the RP token and memory policy, including editability."""
     if view == "policy":

@@ -281,6 +281,39 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ToolError):
             server.services.service_read('pocketrisu', 'backup/server/save')
 
+    def test_draft_syntax_returns_only_validation(self):
+        with patch.object(server.hlv, "api", side_effect=[{"values": {"key": "private"}},
+                                                        {"line": 3, "error": "Duplicate input name."}]) as api:
+            self.assertEqual(server.homelab_draft_syntax("settings", "key: example"), {"valid": True})
+            api.assert_called_once_with("deploy/syntax", {"kind": "settings", "text": "key: example"})
+            self.assertEqual(server.homelab_draft_syntax("inputs", "A=1\nB=2\nA=3"),
+                             {"valid": False, "line": 3, "error": "Duplicate input name."})
+
+    def test_runner_override_binds_values_to_reviewed_source(self):
+        target = "ollama/ollama"
+        editor = dict(source="current", mapped={"threads": "1", "hidden": "Masked"},
+                      overrideChoices={"threads": ["1", "2"]})
+        def api(route, body=None):
+            if route == "registry":
+                return {"editors": {target: editor}}
+            self.assertEqual(route, "compose/runner-override")
+            self.assertEqual(body, {"target": target, "source": "current", "values": {"threads": "2"}})
+            return {"override": "draft", "unrelated": True}
+        with patch.object(server.hlv, "api", side_effect=api):
+            choices = server.homelab_runner_override(target)
+            self.assertEqual(choices["mapped"], {"threads": "1"})
+            for change in ({}, {"threads": "1"}, {"threads": "3"}, {"hidden": "2"}):
+                with self.assertRaises(ToolError):
+                    server.homelab_runner_override(target, choices["source"], change)
+            values = {"threads": "2"}
+            self.assertEqual(server.homelab_runner_override(target, choices["source"], values), {"override": "draft"})
+            editor["source"] = "replaced"
+            with self.assertRaises(ToolError):
+                server.homelab_runner_override(target, choices["source"], values)
+            editor.clear()
+            with self.assertRaises(ToolError):
+                server.homelab_runner_override(target)
+
     async def test_stdio(self):
         await self.check_stdio(StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))]))
         host = Path(server.__file__).parent / '.venv' / 'Scripts' / 'LabMCP.Server.exe'
@@ -310,6 +343,10 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(result['total'], 0)
             for operation in ('homelab_alerts', 'homelab_saved_views', 'homelab_note_index', 'homelab_verification_progress'):
                 self.assertIsInstance(await call('read', operation=operation, limit=50000), dict)
+            syntax = await call('read', operation='homelab_draft_syntax',
+                                arguments={'kind': 'settings', 'text': 'workers: 2'})
+            self.assertEqual(syntax, {'valid': True})
+            self.assertEqual((await call('discover', operation='homelab_runner_override'))['via'], 'read')
             self.assertIn('npm', await call('read', operation='services'))
             self.assertTrue(await call('read', operation='fleet', limit=50000))
             self.assertTrue((await call('read', operation='nextcloud'))['installed'])
