@@ -15,7 +15,7 @@ import server
 
 class LabTests(unittest.IsolatedAsyncioTestCase):
     def test_desktop_reads_limit_fields_and_preserve_component_ids(self):
-        uid = "monitor:example"
+        uid = "monitor:199"
         ref = server.hlv.reference(uid)
         data = {
             "views": [{"name": "Media", "uid": uid, "note": "private", "query": "offline"}],
@@ -29,6 +29,7 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(server.hlv, "api", side_effect=data.__getitem__):
             alerts = server.homelab_alerts(unacknowledged_only=True)
             self.assertEqual(alerts["total"], 1)
+            self.assertEqual(alerts["rows"][0]["kumaId"], 199)
             self.assertEqual(alerts["rows"][0]["latency"], "slow")
             self.assertEqual(server.homelab_alerts(include_closed=True)["total"], 3)
             views = server.homelab_saved_views("media")
@@ -68,6 +69,28 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
     def test_proxy_uses_current_local_container(self):
         with patch.object(server, 'containers', return_value=[{'name': 'local-nginx-proxy-manager'}]):
             self.assertEqual(server.native_coverage(), {'service_change/npm': ['local-nginx-proxy-manager']})
+
+    def test_kuma_group_status(self):
+        nodes = {uid: dict(kind=uid.split(":")[0], name="Media", state="up", url="private")
+                 for uid in ("group:1", "group:2", "monitor:3", "monitor:4", "monitor:5")}
+        nodes["monitor:4"].update(state="down", failureReason="Timeout")
+        edges = [dict(a=a, b=b, relation="grouped under") for a, b in (
+            ("group:2", "group:1"), ("group:1", "group:2"), ("monitor:3", "group:2"),
+            ("monitor:4", "group:2"), ("monitor:4", "group:1"))]
+        source = dict(nodes=nodes, edges=edges, observed=time.time())
+        incidents = [dict(uid="monitor:3", source="Kuma", opened=start, ended=start+1, notes="private")
+                     for start in (10, 2)]
+        with patch.object(server.hlv, "api", return_value=dict(sources={"Kuma": source}, incidents=incidents)):
+            result = server.homelab_kuma_status(1)
+            self.assertEqual(result["freshness"], "Current")
+            self.assertEqual([row["id"] for row in result["rows"]], [4, 3])
+            self.assertEqual(result["rows"][0]["failureReason"], "Timeout")
+            self.assertEqual(result["rows"][1]["lastIncident"], dict(opened=10, ended=11))
+            self.assertNotIn("private", json.dumps(result))
+            self.assertEqual(server.homelab_kuma_status(3)["rows"], result["rows"][1:])
+            source["pending"] = True
+            self.assertEqual(server.homelab_kuma_status(1)["freshness"], "Stale")
+            self.assertFalse(server.homelab_kuma_status(6)["found"])
 
     def test_supervision_snapshot(self):
         now = server.datetime.now(server.timezone.utc).isoformat()
@@ -443,6 +466,9 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
 
             catalog = await call('discover')
             self.assertEqual(catalog['total'], len(server.operations))
+            lookup = await call('discover', operation='homelab_kuma_status')
+            self.assertEqual(lookup['via'], 'read')
+            self.assertEqual(lookup['schema']['required'], ['id'])
             schema = await call('discover', operation='homelab_apply')
             self.assertEqual(schema['schema']['required'], ['fingerprint'])
             self.assertEqual(schema['via'], 'change')

@@ -188,8 +188,50 @@ def supervision(failures_only: bool = False) -> dict:
 
 
 @services.mcp.tool(annotations=services.READ)
+def homelab_kuma_status(id: int = Field(..., gt=0), offset: int = 0) -> dict:
+    """Look up a Kuma monitor or group number. Lists descendant monitors with current exceptions first, then latest retained Kuma incidents. Check freshness before interpreting states. Times are Unix seconds."""
+    snap = hlv.api("topology")
+    source = snap["sources"].get("Kuma", {})
+    nodes = source.get("nodes", {})
+    result = dict(freshness=hlv.freshness(snap, "Kuma"), observed=source.get("observed"))
+    root = f"group:{id}" if f"group:{id}" in nodes else f"monitor:{id}"
+    if root not in nodes:
+        return dict(result, found=False)
+    children = {}
+    for edge in source.get("edges", []):
+        if edge["relation"] == "grouped under":
+            children.setdefault(edge["b"], []).append(edge["a"])
+    latest = {}
+    for incident in snap.get("incidents", []):
+        uid = incident["uid"]
+        if incident["source"] == "Kuma" and (uid not in latest or incident["opened"] > latest[uid]["opened"]):
+            latest[uid] = incident
+
+    def describe(uid):
+        node = nodes[uid]
+        return dict(hlv.fields(node, "kind state groupName heartbeat intervalSeconds failureReason"),
+                    id=int(uid.split(":")[1]), name=hlv.component_label(node), componentId=hlv.reference(uid))
+
+    pending, seen, rows = [root], set(), []
+    while pending:
+        uid = pending.pop()
+        if uid in seen or uid not in nodes:
+            continue
+        seen.add(uid)
+        if nodes[uid]["kind"] == "group":
+            pending.extend(children.get(uid, []))
+        elif nodes[uid]["kind"] == "monitor":
+            row = describe(uid)
+            if uid in latest:
+                row["lastIncident"] = hlv.fields(latest[uid], "id opened last_seen ended symptom")
+            rows.append(row)
+    rows.sort(key=lambda row: (row["state"] == "up", -row.get("lastIncident", {}).get("opened", 0), row["id"]))
+    return dict(result, found=True, target=describe(root), **hlv.page(rows, "", offset, 20))
+
+
+@services.mcp.tool(annotations=services.READ)
 def homelab_alerts(include_closed: bool = False, unacknowledged_only: bool = False, offset: int = 0) -> dict:
-    """Desktop alert feed with matching Kuma heartbeat and latency evidence. Use homelab_status for collector freshness."""
+    """Desktop alert feed with matching Kuma heartbeat and latency evidence. Use kumaId with homelab_kuma_status for group members and history. Use homelab_status for collector freshness."""
     feed = hlv.api("alerts")
     if feed.get("effective") is not True:
         return {"available": False}
@@ -203,6 +245,8 @@ def homelab_alerts(include_closed: bool = False, unacknowledged_only: bool = Fal
         uid = incident["uid"]
         row = hlv.fields(incident, "id source opened last_seen ended outcome acknowledged")
         row["componentId"] = hlv.reference(uid)
+        if re.fullmatch(r"(?:monitor|group):[0-9]+", uid):
+            row["kumaId"] = int(uid.split(":")[1])
         if uid in kuma["nodes"]:
             row["monitor"] = hlv.fields(kuma["nodes"][uid], "state heartbeat")
         if uid in kuma["latency"]:
