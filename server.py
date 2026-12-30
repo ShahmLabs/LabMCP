@@ -461,7 +461,7 @@ async def invoke(operation, arguments, ctx, route):
     # These operations confirm the signed plan or exact details in HLV itself.
     if route == 'change' and operation not in {
         'homelab_apply', 'homelab_create_backup', 'homelab_save_profile', 'homelab_remove_profile',
-        'homelab_request_admin_session', 'homelab_end_admin_session', 'homelab_acknowledge',
+        'homelab_request_admin_session', 'homelab_end_admin_session', 'homelab_acknowledge', 'homelab_set_display',
     }:
         if not hlv.desktop_confirm('LabMCP · Allow ' + operation + '?', args):
             raise ToolError('Operator declined. No change sent.')
