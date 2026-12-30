@@ -226,7 +226,12 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             server.services.service_read('pocketrisu', 'backup/server/save')
 
     async def test_stdio(self):
-        params = StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))])
+        await self.check_stdio(StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))]))
+        host = Path(server.__file__).parent / '.venv' / 'Scripts' / 'LabMCP.Server.exe'
+        if host.is_file():
+            await self.check_stdio(StdioServerParameters(command=str(host), args=[]))
+
+    async def check_stdio(self, params):
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
             tools = (await session.list_tools()).tools

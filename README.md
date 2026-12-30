@@ -13,6 +13,8 @@ python -m venv .venv
 
 Configure your MCP client to launch the virtual environment’s Python executable with the absolute path to `server.py`. Keep local credentials outside the repository.
 
+On the HomeLab PC, the [native host](native/LabMCP.c) runs the same server in one windowless process. Build with PowerShell 7, LLVM and Python 3.13 using `./native/Build-Server.ps1 -Destination $env:TEMP/LabMCP`. Copy `LabMCP.Server.exe` from that folder to `.venv/Scripts` and configure the stdio client to run it without arguments. It expects this checkout at `D:/Projects/LabMCP` and accepts only a standard user with piped input.
+
 [Integration tests](tests) contact the local installation. With a configured test host, run `python -B -m unittest discover -s tests` from the checkout root.
 
 The [service providers](providers), [account enrollment](auth) and [AWAC client](awac) share the repository root. Set LABMCP_DOCKER_ROOT and LABMCP_PROJECTS in the launch environment to change the default Docker and source roots (D:/Docker and D:/Projects). Use absolute paths. The scheduled Dockge sync and the MCP client use the same settings.
