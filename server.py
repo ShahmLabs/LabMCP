@@ -352,6 +352,15 @@ def homelab_preview_model(action: str, before: dict[str, int] | None = None,
     return hlv.remember("awac", hlv.api("awac/preview", request))
 
 
+def _pause_choices(root: Path) -> set[str]:
+    try:
+        return set((root / "pause-on-ai.txt").read_text(encoding="utf-8-sig").splitlines())
+    except FileNotFoundError:
+        return set()
+    except (OSError, UnicodeError) as exc:
+        raise ToolError("Cannot read HLV pause preferences.") from exc
+
+
 @services.mcp.tool(annotations=services.READ)
 def ai_pause_settings() -> dict:
     """List HLV's eligible containers and explicit user opt-ins. Docker labels are managed separately."""
@@ -359,33 +368,43 @@ def ai_pause_settings() -> dict:
     status = supervision()
     if not status["available"] or status["stale"] or not status["checks"].get("Host/Docker inventory", {}).get("Up"):
         raise ToolError("Refresh HLV's Docker inventory first.")
-    choices = root / "pause-on-ai.txt"
     try:
         names = (root / "pause-candidates.txt").read_text(encoding="utf-8-sig").splitlines()
-        selected = choices.read_text(encoding="utf-8-sig").splitlines() if choices.exists() else []
     except (OSError, UnicodeError) as exc:
         raise ToolError("HLV pause settings are unavailable. Check the coordinator version.") from exc
     eligible = [name for name in names if "Docker/" + name in status["checks"]]
-    return {"eligible": sorted(eligible), "selected": sorted(selected)}
+    return {"eligible": sorted(eligible), "selected": sorted(_pause_choices(root))}
 
 
 @services.mcp.tool(annotations=services.WRITE)
 def set_ai_pause(container: str, enabled: bool) -> dict:
-    """Change one HLV AI pause opt-in with desktop approval. Never pause a container directly."""
-    settings = ai_pause_settings()
-    selected = set(settings["selected"])
-    if container not in settings["eligible"] and (enabled or container not in selected):
-        raise ToolError("Not an eligible HLV container.")
-    if (container in selected) != enabled:
-        (selected.add if enabled else selected.discard)(container)
-        root = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator"
-        with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
-            temp.write("".join(name + "\n" for name in sorted(selected)).encode("utf-8"))
-        path = Path(temp.name)
-        try:
-            path.replace(root / "pause-on-ai.txt")
-        finally:
-            path.unlink(missing_ok=True)
+    """Change one opt-in with desktop approval. Removal works with stale inventory. Never pause a container directly."""
+    root = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator"
+    try:
+        # Share a Windows delete-on-close lock with the HLV desktop.
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_TEMPORARY
+        with os.fdopen(os.open(root / "pause-on-ai.lock", flags), "wb"):
+            if enabled:
+                settings = ai_pause_settings()
+                if container not in settings["eligible"]:
+                    raise ToolError("Not an eligible HLV container.")
+                selected = set(settings["selected"])
+            else:
+                selected = _pause_choices(root)
+            if (container in selected) != enabled:
+                (selected.add if enabled else selected.discard)(container)
+                temp = tempfile.NamedTemporaryFile(dir=root, prefix="pause-on-ai-", suffix=".new", delete=False)
+                path = Path(temp.name)
+                try:
+                    with temp:
+                        temp.write("".join(name + "\n" for name in sorted(selected)).encode("utf-8"))
+                    path.replace(root / "pause-on-ai.txt")
+                finally:
+                    path.unlink(missing_ok=True)
+    except FileExistsError as exc:
+        raise ToolError("HLV pause settings are being edited. Retry the change.") from exc
+    except OSError as exc:
+        raise ToolError("Could not save HLV pause preferences.") from exc
     return {"selected": sorted(selected)}
 
 

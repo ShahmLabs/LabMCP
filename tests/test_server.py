@@ -74,9 +74,18 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ToolError):
                 server.set_ai_pause("removed", True)
             self.assertEqual(server.set_ai_pause("reader", False)["selected"], [])
+            (root / "pause-on-ai.txt").write_text("other\n")
+            with (root / "pause-on-ai.lock").open("xb"):
+                with self.assertRaises(ToolError):
+                    server.set_ai_pause("reader", True)
+                self.assertEqual((root / "pause-on-ai.txt").read_text(), "other\n")
+            (root / "pause-on-ai.lock").unlink()
+            self.assertEqual(server.set_ai_pause("reader", True)["selected"], ["other", "reader"])
             snapshot["stale"] = True
+            self.assertEqual(server.set_ai_pause("reader", False)["selected"], ["other"])
             with self.assertRaises(ToolError):
                 server.set_ai_pause("reader", True)
+            self.assertFalse((root / "pause-on-ai.lock").exists())
 
     async def test_approval(self):
         with patch.object(server.hlv, 'desktop_confirm', return_value=False) as confirm:
