@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 import subprocess
+import tempfile
 from types import ModuleType
 from typing import Any, Literal
 
@@ -274,6 +275,43 @@ def homelab_preview_model(action: str, before: dict[str, int] | None = None,
     elif before is not None or after is not None:
         raise ToolError("Only rp-policy-set accepts limits.")
     return hlv.remember("awac", hlv.api("awac/preview", request))
+
+
+@services.mcp.tool(annotations=services.READ)
+def ai_pause_settings() -> dict:
+    """List HLV's eligible containers and explicit user opt-ins. Docker labels are managed separately."""
+    root = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator"
+    status = supervision()
+    if not status["available"] or status["stale"] or not status["checks"].get("Host/Docker inventory", {}).get("Up"):
+        raise ToolError("Refresh HLV's Docker inventory first.")
+    choices = root / "pause-on-ai.txt"
+    try:
+        names = (root / "pause-candidates.txt").read_text(encoding="utf-8-sig").splitlines()
+        selected = choices.read_text(encoding="utf-8-sig").splitlines() if choices.exists() else []
+    except (OSError, UnicodeError) as exc:
+        raise ToolError("HLV pause settings are unavailable. Check the coordinator version.") from exc
+    eligible = [name for name in names if "Docker/" + name in status["checks"]]
+    return {"eligible": sorted(eligible), "selected": sorted(selected)}
+
+
+@services.mcp.tool(annotations=services.WRITE)
+def set_ai_pause(container: str, enabled: bool) -> dict:
+    """Change one HLV AI pause opt-in with desktop approval. Never pause a container directly."""
+    settings = ai_pause_settings()
+    selected = set(settings["selected"])
+    if container not in settings["eligible"] and (enabled or container not in selected):
+        raise ToolError("Not an eligible HLV container.")
+    if (container in selected) != enabled:
+        (selected.add if enabled else selected.discard)(container)
+        root = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator"
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
+            temp.write("".join(name + "\n" for name in sorted(selected)).encode("utf-8"))
+        path = Path(temp.name)
+        try:
+            path.replace(root / "pause-on-ai.txt")
+        finally:
+            path.unlink(missing_ok=True)
+    return {"selected": sorted(selected)}
 
 
 operations = {}

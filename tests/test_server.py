@@ -60,6 +60,24 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             read.side_effect = PermissionError
             self.assertFalse(server.supervision()["healthy"])
 
+    def test_pause_opt_ins(self):
+        from tempfile import TemporaryDirectory
+        checks = {"Host/Docker inventory": {"Up": True}, "Docker/reader": {"Up": True}}
+        snapshot = {"available": True, "stale": False, "checks": checks}
+        with TemporaryDirectory() as tmp, patch.dict(server.os.environ, LOCALAPPDATA=tmp), \
+                patch.object(server, "supervision", return_value=snapshot):
+            root = Path(tmp) / "HomeLab" / "Coordinator"
+            root.mkdir(parents=True)
+            (root / "pause-candidates.txt").write_text("reader\nremoved\n")
+            self.assertEqual(server.ai_pause_settings(), {"eligible": ["reader"], "selected": []})
+            self.assertEqual(server.set_ai_pause("reader", True)["selected"], ["reader"])
+            with self.assertRaises(ToolError):
+                server.set_ai_pause("removed", True)
+            self.assertEqual(server.set_ai_pause("reader", False)["selected"], [])
+            snapshot["stale"] = True
+            with self.assertRaises(ToolError):
+                server.set_ai_pause("reader", True)
+
     async def test_approval(self):
         with patch.object(server.hlv, 'desktop_confirm', return_value=False) as confirm:
             for operation, tool in server.operations.items():
