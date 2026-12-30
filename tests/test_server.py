@@ -397,6 +397,14 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             syntax = await call('read', operation='homelab_draft_syntax',
                                 arguments={'kind': 'settings', 'text': 'workers: 2'})
             self.assertEqual(syntax, {'valid': True})
+            profiles = await call('read', operation='homelab_deployment_profiles',
+                                  arguments={'text': 'name: hv-preview\nservices: {}', 'inputs': 'A=1\nA=2'})
+            self.assertEqual(profiles['project'], 'hv-preview')
+            self.assertIn('errorInputs', profiles)
+            self.assertNotIn('values', profiles)
+            for profile in profiles['profiles']:
+                self.assertIn(profile['project'], ('', 'hv-preview'))
+                self.assertLessEqual(profile.keys(), {'id', 'name', 'project', 'parent'})
             self.assertEqual((await call('discover', operation='homelab_runner_override'))['via'], 'read')
             self.assertIn('npm', await call('read', operation='services'))
             self.assertTrue(await call('read', operation='fleet', limit=50000))

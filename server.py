@@ -302,6 +302,15 @@ def homelab_draft_syntax(kind: Literal["compose", "inputs", "existing", "overrid
 
 
 @services.mcp.tool(annotations=services.READ)
+def homelab_deployment_profiles(text: str = Field(max_length=16384),
+                                inputs: str = Field(default="", max_length=16384)) -> dict:
+    """Resolve a non-secret Compose draft's project and compatible profile IDs for homelab_preview_deployment. Optionally validate non-secret KEY=value inputs without saving or returning values."""
+    result = hlv.api("deploy/profiles", {"text": text, "inputs": inputs})
+    return dict(project=result["project"], profiles=[hlv.fields(p, "id name project parent") for p in result["profiles"]],
+                **hlv.fields(result, "errorInputs"))
+
+
+@services.mcp.tool(annotations=services.READ)
 def homelab_runner_override(target: Literal["ollama/ollama", "ollama/ollama-cpu"],
                              source: str = "", values: dict[str, str] | None = None) -> dict:
     """List Ollama override choices. Then pass the returned source and selected values to get a verified Compose draft. No file, container or AWAC changes."""
