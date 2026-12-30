@@ -12,6 +12,36 @@ import server
 
 
 class LabTests(unittest.IsolatedAsyncioTestCase):
+    def test_desktop_reads_limit_fields_and_preserve_component_ids(self):
+        uid = "monitor:example"
+        ref = server.hlv.reference(uid)
+        data = {
+            "views": [{"name": "Media", "uid": uid, "note": "private", "query": "offline"}],
+            "notes": {"notes": {uid: {"sealed": "private", "version": "private"}}},
+            "alerts": {"effective": True, "sources": {"Kuma": {
+                "nodes": {uid: {"state": "down", "url": "private"}}, "latency": {uid: {"status": "slow"}}}},
+                "incidents": [{"uid": uid, "id": 1}, {"uid": uid, "id": 2, "ended": 5},
+                              {"uid": uid, "id": 3, "acknowledged": True}]},
+            "verification/progress": {"stage": "Checking Kuma", "completed": 1, "total": 4}
+        }
+        with patch.object(server.hlv, "api", side_effect=data.__getitem__):
+            alerts = server.homelab_alerts(unacknowledged_only=True)
+            self.assertEqual(alerts["total"], 1)
+            self.assertEqual(alerts["rows"][0]["latency"], "slow")
+            self.assertEqual(server.homelab_alerts(include_closed=True)["total"], 3)
+            views = server.homelab_saved_views("media")
+            notes = server.homelab_note_index(ref)
+            for result in (alerts, views, notes):
+                self.assertEqual(result["rows"][0]["componentId"], ref)
+                self.assertNotIn("private", json.dumps(result))
+                self.assertNotIn(uid, json.dumps(result))
+            self.assertEqual(server.homelab_note_index("other")["total"], 0)
+            self.assertEqual(server.homelab_verification_progress()["completed"], 1)
+            data["alerts"] = {"effective": None}
+            self.assertFalse(server.homelab_alerts()["available"])
+            data["verification/progress"] = {}
+            self.assertEqual(server.homelab_verification_progress(), {"running": False})
+
     def test_supervision_snapshot(self):
         now = server.datetime.now(server.timezone.utc).isoformat()
         data = {"at": now, "large": None, "gaming": False, "checks": {"Host/HLV Coordinator": {"Up": True}}}
@@ -41,6 +71,29 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             confirm.assert_called_once()
         with self.assertRaisesRegex(ToolError, 'Unknown parameter'):
             await server.invoke('homelab_apply', {'confirm': True}, None, 'change')
+
+    async def test_view_changes_require_approval_and_current_identity(self):
+        uid = "monitor:example"
+        ref = server.hlv.reference(uid)
+        args = dict(name="Media", kind="monitor", provider="Kuma", health="down", component_id=ref)
+        rows = {uid: dict(id=ref, kind="monitor", freshness="Current", state="down")}
+        with patch.object(server.hlv, "desktop_confirm", return_value=False) as confirm, \
+                patch.object(server.hlv, "inventory", return_value=rows), \
+                patch.object(server.hlv, "api", return_value={"sources": {"Kuma": {}}}) as api:
+            for operation in ("homelab_save_view", "homelab_remove_view"):
+                with self.assertRaisesRegex(ToolError, "declined"):
+                    await server.invoke(operation, {"name": "Media"}, None, "change")
+            api.assert_not_called()
+            confirm.return_value = True
+            for key in ("component_id", "health", "provider", "kind"):
+                with self.assertRaisesRegex(ToolError, "Unknown"):
+                    await server.invoke("homelab_save_view", dict(args, **{key: "invalid"}), None, "change")
+            self.assertTrue(all(call.args == ("topology",) for call in api.call_args_list))
+            await server.invoke("homelab_save_view", args, None, "change")
+            api.assert_called_with("views", dict(name="Media", query="", kind="monitor", health="down",
+                                                  provider="Kuma", uid=uid, note=""))
+            await server.invoke("homelab_remove_view", {"name": "Media"}, None, "change")
+            api.assert_called_with("views", {"name": "Media", "remove": True})
 
     async def test_confirmed_dispatch(self):
         args = dict(service='npm', resource='nginx/proxy-hosts', item='5', method='POST', action='disable')
@@ -164,6 +217,8 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                 result = await call('read', operation='homelab_components',
                                     arguments={'source': source, 'limit': 1})
                 self.assertGreater(result['total'], 0)
+            for operation in ('homelab_alerts', 'homelab_saved_views', 'homelab_note_index', 'homelab_verification_progress'):
+                self.assertIsInstance(await call('read', operation=operation, limit=50000), dict)
             self.assertIn('npm', await call('read', operation='services'))
             self.assertTrue(await call('read', operation='fleet', limit=50000))
             self.assertTrue((await call('read', operation='nextcloud'))['installed'])

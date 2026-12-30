@@ -172,6 +172,86 @@ def supervision(failures_only: bool = False) -> dict:
             "failed": len(failures), "checks": failures if failures_only else checks}
 
 
+@services.mcp.tool(annotations=services.READ)
+def homelab_alerts(include_closed: bool = False, unacknowledged_only: bool = False, offset: int = 0) -> dict:
+    """Desktop alert feed with matching Kuma heartbeat and latency evidence. Use homelab_status for collector freshness."""
+    feed = hlv.api("alerts")
+    if feed.get("effective") is not True:
+        return {"available": False}
+    kuma = feed["sources"]["Kuma"]
+    rows = []
+    for incident in feed["incidents"]:
+        if not include_closed and incident.get("ended") is not None:
+            continue
+        if unacknowledged_only and incident.get("acknowledged"):
+            continue
+        uid = incident["uid"]
+        row = hlv.fields(incident, "id source opened last_seen ended outcome acknowledged")
+        row["componentId"] = hlv.reference(uid)
+        if uid in kuma["nodes"]:
+            row["monitor"] = hlv.fields(kuma["nodes"][uid], "state heartbeat")
+        if uid in kuma["latency"]:
+            row["latency"] = kuma["latency"][uid].get("status")
+        rows.append(row)
+    return dict(available=True, **hlv.page(rows, "", offset, 20))
+
+
+@services.mcp.tool(annotations=services.READ)
+def homelab_saved_views(query: str = "", offset: int = 0) -> dict:
+    """List saved HLV inventory filters and selected component IDs. Excludes free-form notes."""
+    rows = []
+    for view in hlv.api("views"):
+        row = hlv.fields(view, "name kind health provider query")
+        if view.get("uid"):
+            row["componentId"] = hlv.reference(view["uid"])
+        rows.append(row)
+    return hlv.page(rows, query, offset, 20)
+
+
+@services.mcp.tool(annotations=services.READ)
+def homelab_note_index(component_id: str = "", offset: int = 0) -> dict:
+    """List components with Windows-protected notes, or check a specific HLV component ID. No note content is returned."""
+    ids = sorted(hlv.reference(uid) for uid in hlv.api("notes")["notes"])
+    return hlv.page([{"componentId": uid} for uid in ids if not component_id or uid == component_id], "", offset, 50)
+
+
+@services.mcp.tool(annotations=services.READ)
+def homelab_verification_progress() -> dict:
+    """Read the current HLV verification stage and counters without launching a new run."""
+    progress = hlv.api("verification/progress")
+    return dict(running=bool(progress), **hlv.fields(progress, "stage completed total"))
+
+
+@services.mcp.tool(annotations=services.WRITE)
+def homelab_save_view(name: str, query: str = "", kind: str = "", health: str = "",
+                      provider: str = "", component_id: str = "") -> dict:
+    """Save a new desktop inventory view. Use current HLV filter values and optional component ID. Never overwrites a view."""
+    uid = ""
+    if kind or health or provider or component_id:
+        snap = hlv.api("topology")
+        rows = hlv.inventory(snap)
+        if component_id:
+            uid = next((key for key, item in rows.items() if item["id"] == component_id), "")
+            if not uid:
+                raise ToolError("Unknown component. Refresh homelab_components.")
+        if provider and provider not in snap["sources"]:
+            raise ToolError("Unknown inventory source.")
+        if kind and not any(item.get("kind") == kind for item in rows.values()):
+            raise ToolError("Unknown inventory kind.")
+        if health:
+            states = {item.get("health") or item.get("state") or "unknown"
+                      if item["freshness"] == "Current" else "stale" for item in rows.values()}
+            if health not in states:
+                raise ToolError("Unknown inventory health state.")
+    return hlv.api("views", dict(name=name, query=query, kind=kind, health=health, provider=provider, uid=uid, note=""))
+
+
+@services.mcp.tool(annotations=services.WRITE)
+def homelab_remove_view(name: str) -> dict:
+    """Remove a saved desktop inventory view and its associated local view note by exact name."""
+    return hlv.api("views", dict(name=name, remove=True))
+
+
 operations = {}
 for provider in (hlv, awac, services):
     for tool in provider.mcp._tool_manager.list_tools():
