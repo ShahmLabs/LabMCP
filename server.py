@@ -82,8 +82,8 @@ def containers():
 
 
 def standalone(row):
-    return (row.get('freshness') == 'Current' and not any(row.get(key) for key in
-            ('powerActions', 'stack', 'mappedRuntime', 'restartTarget', 'runtimeBlocker')))
+    return (row.get('freshness') == 'Current' and 'powerActions' not in row and not any(row.get(key) for key in
+            ('powerBlocker', 'stack', 'mappedRuntime', 'restartTarget', 'runtimeBlocker')))
 
 
 @services.mcp.tool(annotations=services.READ)
@@ -93,18 +93,23 @@ def fleet(query: str = '') -> list[dict]:
     for row in containers():
         if query.casefold() not in row['name'].casefold():
             continue
-        route = 'HLV' if row.get('powerActions') else 'standalone' if standalone(row) else 'managed'
-        actions = row.get('powerActions', [])
+        current = row.get('freshness') == 'Current'
+        actions = row.get('powerActions', []) if current else []
+        route = 'HLV' if actions else 'standalone' if standalone(row) else 'managed'
         if route == 'standalone':
             actions = {'running': ['stop', 'restart'], 'exited': ['start']}.get(row['state'], [])
         item = dict(name=row['name'], id=row['id'], state=row['state'], health=row.get('health'),
                     route=route, actions=actions)
-        if route == 'managed':
-            item['reason'] = row.get('runtimeBlocker') or (
-                'Stop PhotoPrism first, then refresh HLV.' if row['name'] == 'photoprism-mariadb'
-                else 'Power is managed by the workload owner.')
-            if row.get('restartTarget'):
-                item['settings'] = row['restartTarget']
+        if not current:
+            item['reason'] = 'Refresh the HLV Docker inventory before changing power.'
+        elif row.get('runtimeBlocker'):
+            item['reason'] = row['runtimeBlocker']
+        elif row.get('powerBlocker'):
+            item['reason'] = row['powerBlocker']['reason']
+        elif route == 'managed':
+            item['reason'] = 'Power is managed by the workload owner.'
+        if current and row.get('restartTarget'):
+            item['settings'] = row['restartTarget']
         result.append(item)
     return result
 

@@ -44,6 +44,31 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             data["verification/progress"] = {}
             self.assertEqual(server.homelab_verification_progress(), {"running": False})
 
+    def test_fleet_uses_current_hlv_actions_and_dependency_reasons(self):
+        base = dict(name='database', state='running', id='example', freshness='Current')
+        blocker = dict(service='app', reason='Stop app first.', componentId='peer')
+        rows = [dict(base, powerBlocker=blocker),
+                dict(base, powerActions=[], stack='app'),
+                dict(base, powerActions=['stop'], restartTarget='db', powerBlocker=blocker),
+                dict(base, powerActions=['restart'], freshness='Stale', restartTarget='db'),
+                base]
+        with patch.object(server, 'containers', return_value=rows):
+            blocked, empty, partial, stale, standalone = server.fleet()
+        self.assertEqual(blocked['route'], 'managed')
+        self.assertEqual(blocked['reason'], blocker['reason'])
+        self.assertEqual(empty['actions'], [])
+        self.assertEqual(partial['actions'], ['stop'])
+        self.assertEqual(partial['reason'], blocker['reason'])
+        self.assertEqual(partial['settings'], 'db')
+        self.assertFalse(stale['actions'])
+        self.assertNotIn('settings', stale)
+        self.assertEqual(standalone['route'], 'standalone')
+        self.assertFalse(server.standalone(rows[0]))
+
+    def test_proxy_uses_current_local_container(self):
+        with patch.object(server, 'containers', return_value=[{'name': 'local-nginx-proxy-manager'}]):
+            self.assertEqual(server.native_coverage(), {'service_change/npm': ['local-nginx-proxy-manager']})
+
     def test_supervision_snapshot(self):
         now = server.datetime.now(server.timezone.utc).isoformat()
         data = {"at": now, "large": None, "gaming": False, "checks": {"Host/HLV Coordinator": {"Up": True}}}

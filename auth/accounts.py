@@ -165,7 +165,7 @@ def renew(service, record):
 
 
 # Only the local enrollment command can enable password sign-in for these services.
-LOGIN = {'npm': 'nginx-proxy-manager', 'kuma': 'local-uptime-kuma', 'wud': 'wud',
+LOGIN = {'npm': 'local-nginx-proxy-manager', 'kuma': 'local-uptime-kuma', 'wud': 'wud',
          'photoprism': 'photoprism', 'kavita': 'kavita', 'audiobookshelf': 'local-audiobookshelf',
          'open-webui': 'open-webui', 'dashboarr': 'dashboarr-backend', 'pocketrisu': 'local-pocketrisu'}
 
