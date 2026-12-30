@@ -153,7 +153,10 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_coding_model_commands(self):
         with patch.object(server.hlv, 'desktop_confirm', return_value=True), \
-                patch.object(server.awac, '_request', return_value={'accepted': True}) as send:
+                patch.object(server.awac, 'client', side_effect=AssertionError('Unexpected live AWAC request')) as pipe, \
+                patch.object(server.awac.subprocess, 'run', side_effect=AssertionError('Unexpected live bridge')), \
+                patch.object(server.awac, '_request', return_value={'accepted': True}) as direct, \
+                patch.object(server.awac, '_load_coding_model', return_value={'accepted': True}) as send:
             for model, context, command in (
                     ('35b', None, 'residency-load-qwen4'),
                     ('35b', 131072, 'residency-load-qwen4'),
@@ -161,15 +164,50 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                     ('27b', 131072, 'residency-load-128k')):
                 args = {'action': 'load', 'context': context}
                 await server.invoke('awac_set_' + model, args, None, 'change')
-                send.assert_called_once_with('AWAC-Production', command, timeout=12)
+                send.assert_called_once_with(command)
                 send.reset_mock()
             active = {'state': 'loaded', 'target': 'large', 'qwen4': True}
             with patch.object(server.awac, '_residency_progress', return_value=active):
                 with self.assertRaises(ValueError):
                     server.awac.awac_set_27b('unload')
                 send.assert_not_called()
+                direct.assert_not_called()
                 server.awac.awac_set_35b('unload')
-                send.assert_called_once_with('AWAC-Production', 'residency-unload', timeout=12)
+                direct.assert_called_once_with('AWAC-Production', 'residency-unload', timeout=12)
+                pipe.assert_not_called()
+
+    def test_coding_load_requires_confirmed_gpu_reservation(self):
+        awac = server.awac
+        with patch.object(awac, '_request') as direct, patch.object(awac, '_wait_for_state') as wait, \
+                patch.object(awac.subprocess, 'run') as launch:
+            launch.return_value.stdout = b'{"ok":false,"message":"WhisperSubs busy"}'
+            self.assertEqual(awac.awac_set_35b('load', 131072, 1),
+                             {'accepted': False, 'message': 'WhisperSubs busy'})
+            self.assertEqual(launch.call_args.args[0][-2:], ['command', 'residency-load-qwen4'])
+            self.assertGreater(launch.call_args.kwargs['timeout'], 88)
+            self.assertTrue(launch.call_args.kwargs['creationflags'])
+            launch.return_value.stdout = b'{"ok":true}'
+            self.assertEqual(awac.awac_set_27b('load'), {'accepted': True})
+            launch.return_value.stdout = b'{"ok":"true"}'
+            with self.assertRaises(RuntimeError):
+                awac.awac_set_27b('load')
+            launch.side_effect = awac.subprocess.TimeoutExpired('bridge', 105)
+            with self.assertRaises(RuntimeError):
+                awac.awac_set_35b('load')
+            self.assertEqual(launch.call_count, 4)
+            wait.assert_not_called()
+            direct.assert_not_called()
+
+    def test_status_keeps_progress_when_command_pipe_is_busy(self):
+        awac = server.awac
+        progress = {'state': 'loading', 'target': 'large'}
+        with patch.object(awac, '_request', side_effect=[RuntimeError('Busy'), {'Native residency': progress}]) as request:
+            result = awac.awac_status()
+            self.assertTrue(result['partial'])
+            self.assertIsNone(result['controller'])
+            self.assertIsNone(result['storage'])
+            self.assertEqual(result['residency'], progress)
+            request.assert_called_with('AWAC-Telemetry', 'telemetry', timeout=4)
 
     def test_35b_wait_checks_identity(self):
         awac = server.awac

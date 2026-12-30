@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from typing import Annotated, Any, Literal
@@ -106,6 +107,17 @@ def _nvidia_memory() -> dict[str, int | bool | None]:
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
 def awac_status(include_resources: bool = False) -> dict[str, Any]:
     """Read mode, producer gates and model progress. Optionally include physical RAM, commit and GPU headroom."""
+    try:
+        return _status(include_resources)
+    except RuntimeError as exc:
+        # During model changes the command pipe may be occupied while telemetry stays live.
+        telemetry = _request('AWAC-Telemetry', 'telemetry', timeout=4)
+        return {'partial': True, 'reason': str(exc), 'controller': None, 'storage': None,
+                'residency': telemetry.get('Native residency'), 'health': telemetry.get('Controller health'),
+                'transition': telemetry.get('Transition')}
+
+
+def _status(include_resources=False):
     controller = _request('AWAC-Production', 'status')
     storage = _request('AWAC-Production', 'native-storage-status')
     telemetry = _request('AWAC-Telemetry', 'telemetry')
@@ -196,6 +208,35 @@ def awac_set_35b(action: Literal['load', 'unload'], context: Literal[65536, 1310
     return _set_coding_model('35b', action, context, wait_timeout_seconds)
 
 
+def _load_coding_model(command):
+    # The desktop bridge coordinates the WhisperSubs drain with the session's other clients.
+    root = AWAC_ROOT.parent
+    client_dir = root / 'Desktop' / 'Client'
+    approved = {
+        'bridge.py': {
+            '994702cd058df7506a2deaa0645ce2441af751948198401595eb77822c1dc883',
+            'e9b6301a3a1a14122a54ed0efde994f4e0a8fc8e9cfd12f44850532a56ff3844',
+        },
+        'win_pipe.py': {'1a25c832a67cde85a3bdb695281fb437beffa108569c9fec7978f18de94630e7'},
+    }
+    for name, hashes in approved.items():
+        path = client_dir / name
+        if path.resolve(strict=True) != path or hashlib.sha256(path.read_bytes()).hexdigest() not in hashes:
+            raise RuntimeError('AWAC desktop client changed. Verify the installed release before loading.')
+    try:
+        reply = subprocess.run([root / 'Runtime/Scripts/python.exe', '-I', '-B', client_dir / 'bridge.py',
+                                'command', command], capture_output=True, timeout=105,
+                               creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+        data = json.loads(reply.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError('Model request unconfirmed. Check residency before retrying.') from exc
+    if not isinstance(data, dict) or type(data.get('ok')) is not bool:
+        raise RuntimeError('Invalid desktop receipt. Check residency before retrying.')
+    if not data['ok']:
+        return {'accepted': False, 'message': data.get('message', 'GPU reservation unavailable.')}
+    return {'accepted': True}
+
+
 def _set_coding_model(model, action, context, wait_timeout_seconds):
     if action not in ('load', 'unload'):
         raise ValueError('Choose load or unload')
@@ -215,7 +256,7 @@ def _set_coding_model(model, action, context, wait_timeout_seconds):
         command = 'residency-load-qwen4-64k' if context == 65536 else 'residency-load-qwen4'
     else:
         command = 'residency-load' + (f'-{context // 1024}k' if context is not None else '')
-    receipt = _request('AWAC-Production', command, timeout=12)
+    receipt = _load_coding_model(command) if action == 'load' else _request('AWAC-Production', command, timeout=12)
     if wait_timeout_seconds is None or receipt.get('accepted') is not True:
         return receipt
     target = 'loaded' if action == 'load' else 'unloaded'
@@ -318,7 +359,7 @@ def _wait_for_state(target: str, context: int | None, timeout_seconds: int, *,
 
 
 def _probe_https(model: str, context_probe: str | None = None, *, request_27b=False) -> dict[str, Any]:
-    status = awac_status()
+    status = _status()
     if (status['controller'].get('mode') != 'normal' or not status['controller'].get('ready')
             or not status['storage'].get('gateway', {}).get('admitting')):
         raise RuntimeError('Wait for ready Normal with public ingress open')
@@ -433,7 +474,7 @@ def awac_probe_4b_compatibility(device: Literal['rtx', 'intel'] = 'rtx') -> dict
     """Verify fixed 4B discovery, stream, image, and tool requests on its committed device."""
     if device not in ('rtx', 'intel'):
         raise ValueError('Choose rtx or intel')
-    status = awac_status()
+    status = _status()
     gates = status['storage']['gates']
     closed = {'closed': True, 'active': 0}
     if (status['controller'] != {'mode': 'normal', 'target': None, 'ready': True, 'fault': False}
