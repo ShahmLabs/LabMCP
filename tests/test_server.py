@@ -12,6 +12,23 @@ import server
 
 
 class LabTests(unittest.IsolatedAsyncioTestCase):
+    def test_supervision_snapshot(self):
+        now = server.datetime.now(server.timezone.utc).isoformat()
+        data = {"at": now, "large": None, "gaming": False, "checks": {"Host/HLV Coordinator": {"Up": True}}}
+        with patch.object(Path, "read_text") as read:
+            read.return_value = json.dumps(data)
+            self.assertTrue(server.supervision()["healthy"])
+            read.return_value = json.dumps(dict(data, at="2020-01-01T00:00:00Z"))
+            snapshot = server.supervision(True)
+            self.assertTrue(snapshot["stale"])
+            self.assertFalse(snapshot["healthy"])
+            for invalid in ("{", json.dumps(dict(data, checks={})),
+                            json.dumps(dict(data, checks={"Host/HLV Coordinator": {"Up": "false"}}))):
+                read.return_value = invalid
+                self.assertFalse(server.supervision()["available"])
+            read.side_effect = PermissionError
+            self.assertFalse(server.supervision()["healthy"])
+
     async def test_approval(self):
         with patch.object(server.hlv, 'desktop_confirm', return_value=False) as confirm:
             for operation, tool in server.operations.items():

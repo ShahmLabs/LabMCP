@@ -148,14 +148,27 @@ def native_coverage() -> dict:
 def supervision(failures_only: bool = False) -> dict:
     """HLV coordinator inventory, per-task results, planned AI holds and host readiness."""
     path = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator" / "status.json"
-    if not path.exists():
-        return {"available": False, "reason": "No coordinator snapshot"}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    age = (datetime.now(timezone.utc) - datetime.fromisoformat(data["at"])).total_seconds()
-    checks = data["checks"]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(data["at"])).total_seconds()
+        checks = data["checks"]
+        if not isinstance(checks, dict) or "Host/HLV Coordinator" not in checks:
+            raise ValueError("Incomplete inventory")
+        if not all(isinstance(item, dict) and isinstance(item.get("Up"), bool) for item in checks.values()):
+            raise ValueError("Invalid check state")
+        gaming, large = data["gaming"], data["large"]
+        if not isinstance(gaming, bool) or (large is not None and not isinstance(large, bool)):
+            raise ValueError("Invalid workload state")
+    except FileNotFoundError:
+        return {"available": False, "healthy": False, "reason": "No coordinator snapshot"}
+    except OSError:
+        return {"available": False, "healthy": False, "reason": "Coordinator snapshot unreadable"}
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {"available": False, "healthy": False, "reason": "Invalid coordinator snapshot"}
+    stale = not 0 <= age < 180
     failures = {name: result for name, result in checks.items() if not result["Up"]}
-    return {"available": True, "at": data["at"], "stale": not 0 <= age < 180,
-            "gaming": data["gaming"], "large_model": data["large"], "total": len(checks),
+    return {"available": True, "at": data["at"], "stale": stale, "healthy": not stale and not failures,
+            "gaming": gaming, "large_model": large, "total": len(checks),
             "failed": len(failures), "checks": failures if failures_only else checks}
 
 
