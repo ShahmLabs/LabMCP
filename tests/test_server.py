@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -94,6 +95,35 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                                                   provider="Kuma", uid=uid, note=""))
             await server.invoke("homelab_remove_view", {"name": "Media"}, None, "change")
             api.assert_called_with("views", {"name": "Media", "remove": True})
+
+    async def test_model_preview_uses_signed_hlv_approval(self):
+        before = dict(context=131072, output=4096, reserve=15, critical=2048)
+        after = dict(before, reserve=20)
+        request = dict(action="rp-policy-set", before=before, after=after)
+        plan = dict(request, scope="awac", target="awac/residency", version=1, expires=int(time.time()) + 60)
+        approval = dict(plan=plan, fingerprint="preview")
+        with patch.object(server.hlv, "api", return_value=approval) as api, \
+                patch.object(server.hlv, "desktop_confirm", return_value=False) as confirm, \
+                patch.object(server.hlv, "pending", {}):
+            with self.assertRaises(ToolError):
+                server.homelab_preview_model("rp-policy-set")
+            with self.assertRaises(ToolError):
+                server.homelab_preview_model("residency-unload", after=after)
+            api.assert_not_called()
+            preview = server.homelab_preview_model(**request)
+            self.assertEqual(preview["after"], after)
+            self.assertEqual(preview["before"], before)
+            result = await server.hlv.homelab_apply(preview["fingerprint"], None)
+            self.assertFalse(result["applied"])
+            confirm.assert_called_once()
+            api.assert_called_once_with("awac/preview", request)
+            with self.assertRaisesRegex(ToolError, "consumed"):
+                await server.hlv.homelab_apply(preview["fingerprint"], None)
+            confirm.return_value = True
+            server.homelab_preview_model(**request)
+            api.return_value = {"id": 1, "outcome": "Accepted"}
+            self.assertEqual((await server.hlv.homelab_apply("preview", None))["outcome"], "Accepted")
+            api.assert_called_with("awac/apply", approval)
 
     async def test_confirmed_dispatch(self):
         args = dict(service='npm', resource='nginx/proxy-hosts', item='5', method='POST', action='disable')

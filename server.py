@@ -59,6 +59,7 @@ with closing(win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32c
         raise SystemExit('Run LabMCP as a standard user.')
 
 hlv = load_hlv()
+hlv.IMPACT["awac"] = "Changes AWAC model placement or RP limits. Model transitions may interrupt inference. Check the receipt and residency afterwards."
 
 
 def containers():
@@ -250,6 +251,29 @@ def homelab_save_view(name: str, query: str = "", kind: str = "", health: str = 
 def homelab_remove_view(name: str) -> dict:
     """Remove a saved desktop inventory view and its associated local view note by exact name."""
     return hlv.api("views", dict(name=name, remove=True))
+
+
+@services.mcp.tool(annotations=services.READ)
+def homelab_model_options(view: Literal["placement", "policy"] = "placement") -> dict:
+    """Read HLV's available AWAC placement actions or the RP token and memory policy, including editability."""
+    if view == "policy":
+        return hlv.fields(hlv.api("awac/policy", {}), "editable values total")
+    return hlv.fields(hlv.api("awac/options", {}), "current actions")
+
+
+@services.mcp.tool(annotations=services.READ)
+def homelab_preview_model(action: str, before: dict[str, int] | None = None,
+                           after: dict[str, int] | None = None) -> dict:
+    """Preview a current HLV model action. For rp-policy-set include exact before and after limits (context, output,
+    reserve percent and critical MiB). Use homelab_apply in this session for approval. No model changes here."""
+    request = dict(action=action)
+    if action == "rp-policy-set":
+        if not before or not after:
+            raise ToolError("Read the RP policy first and supply both sets of limits.")
+        request.update(before=before, after=after)
+    elif before is not None or after is not None:
+        raise ToolError("Only rp-policy-set accepts limits.")
+    return hlv.remember("awac", hlv.api("awac/preview", request))
 
 
 operations = {}
