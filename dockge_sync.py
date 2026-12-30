@@ -111,7 +111,8 @@ def render(name, ids, prior, container):
     model = json.loads(docker('compose', '-p', name, '--project-directory', str(directory), *args,
                               'config', '--format', 'json'))
     deployed = {l[PROJECT + 'service'] for l in labels}
-    require(set(prior.get('services', [])) <= deployed, 'partial deployment')
+    # A complete deployment can retire or rename a service. A partial rollout cannot.
+    require(set(prior.get('services', [])) <= deployed or deployed == set(model['services']), 'partial deployment')
     require(deployed <= model['services'].keys(), 'missing service')
     model['services'] = {k: v for k, v in model['services'].items() if k in deployed}
     for key in ('volumes', 'networks'):
@@ -131,6 +132,17 @@ def render(name, ids, prior, container):
             if mount['type'] == 'bind':
                 mount['source'] = linux(mount['source'])
                 mount.setdefault('bind', {})['create_host_path'] = False
+        # Preserve image-declared anonymous volumes on a Dockge redeploy.
+        targets = {mount['target'] for mount in service.get('volumes', [])}
+        for mount in row['Mounts']:
+            target = mount['Destination']
+            if (mount['Type'] == 'volume' and target not in targets and
+                    target in (row['Config'].get('Volumes') or {}) and
+                    re.fullmatch('[0-9a-f]{64}', mount['Name'])):
+                volume = 'existing-' + mount['Name']
+                model.setdefault('volumes', {})[volume] = dict(name=mount['Name'], external=True)
+                service.setdefault('volumes', []).append(dict(type='volume', source=volume,
+                                                              target=target, read_only=not mount['RW']))
     verify(model, rows)
     cmd = ['exec', '-i', container, 'docker', 'compose', '-p', name, '-f', '-']
     yaml = docker(*cmd, 'config', data=json.dumps(model).encode())
