@@ -4,6 +4,8 @@ Windows MCP server for homelab inventory, service checks and approval-gated oper
 
 [server.py](server.py) communicates over standard input and output. It loads a verified local [HomeLabVisualiser](https://github.com/ShahmLabs/HomeLabVisualiser) installation using `%LOCALAPPDATA%\HomelabVisualizer\installation.json`.
 
+If the HLV installation is missing or fails validation, `discover` reports the startup error and lists only independent diagnostics. All changes are disabled in that session. Repair HLV and reconnect LabMCP to restore the normal catalog.
+
 Install the dependencies in an isolated Windows Python environment.
 
 ```powershell

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -61,7 +62,6 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(server.supervision()["healthy"])
 
     def test_pause_opt_ins(self):
-        from tempfile import TemporaryDirectory
         checks = {"Host/Docker inventory": {"Up": True}, "Docker/reader": {"Up": True}}
         snapshot = {"available": True, "stale": False, "checks": checks}
         with TemporaryDirectory() as tmp, patch.dict(server.os.environ, LOCALAPPDATA=tmp), \
@@ -373,6 +373,31 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                 server.homelab_write_note(ref, "remove", saved["revision"])
             self.assertEqual(server.homelab_write_note(ref, "remove", updated["revision"])["revision"], "")
             self.assertEqual(stored, {})
+
+    async def test_missing_or_invalid_hlv_keeps_independent_reads(self):
+        with TemporaryDirectory() as root:
+            manifest = Path(root) / 'HomelabVisualizer' / 'installation.json'
+            params = StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))],
+                                           env={'LOCALAPPDATA': root})
+            for missing in (True, False):
+                if not missing:
+                    manifest.parent.mkdir()
+                    manifest.write_text('{"active":"broken","product":"HomelabVisualizer"}', encoding='utf-8')
+                async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                    await session.initialize()
+                    result = await session.call_tool('discover', {})
+                    catalog = json.loads(result.content[0].text)
+                    self.assertIn('read-only', catalog['warning'])
+                    self.assertEqual(catalog['total'], len(server.INDEPENDENT_READS))
+                    names = {name for name, route, _ in catalog['operations'] if route == 'read'}
+                    self.assertEqual(names, server.INDEPENDENT_READS)
+                    self.assertTrue({'services', 'awac_status', 'supervision'} <= names)
+                    self.assertNotIn('fleet', names)
+                    status = await session.call_tool('read', {'operation': 'supervision'})
+                    self.assertFalse(json.loads(status.content[0].text)['available'])
+                    blocked = await session.call_tool('change', {'operation': 'homelab_apply'})
+                    self.assertTrue(blocked.isError)
+                    self.assertIn('read-only', blocked.content[0].text)
 
     async def test_stdio(self):
         await self.check_stdio(StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))]))
