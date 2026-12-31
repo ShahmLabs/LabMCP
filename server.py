@@ -88,8 +88,9 @@ def standalone(row):
 
 @services.mcp.tool(annotations=services.READ)
 def fleet(query: str = '') -> list[dict]:
-    """Live container names, IDs, health and power routes. Use homelab_preview_container_action for HLV, container_change for standalone."""
+    """Live container names, IDs, health, verified workload holds and power routes. Use homelab_preview_container_action for HLV, container_change for standalone."""
     result = []
+    holds = supervision(failures_only=True).get("holds", {})
     for row in containers():
         if query.casefold() not in row['name'].casefold():
             continue
@@ -108,6 +109,12 @@ def fleet(query: str = '') -> list[dict]:
             item['reason'] = row['powerBlocker']['reason']
         elif route == 'managed':
             item['reason'] = 'Power is managed by the workload owner.'
+        hold = holds.get("Docker/" + row["name"], "")
+        if current and (row["state"] == "paused" and hold.startswith("HLV hold: ")
+                        or row["state"] == "exited" and hold.startswith("AWAC hold: Exited (0)")
+                        or row["state"] == "running" and row.get("health") == "unhealthy"
+                        and hold.startswith("AWAC hold: Up ")):
+            item["hold"] = hold
         if current and row.get('restartTarget'):
             item['settings'] = row['restartTarget']
         result.append(item)
@@ -161,9 +168,9 @@ def native_coverage() -> dict:
 
 @services.mcp.tool(annotations=services.READ)
 def supervision(failures_only: bool = False) -> dict:
-    """HLV coordinator inventory, per-task results, planned AI holds and host readiness."""
-    path = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator" / "status.json"
+    """HLV coordinator checks and host readiness. Fresh workload holds are listed separately even with failures_only."""
     try:
+        path = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator" / "status.json"
         data = json.loads(path.read_text(encoding="utf-8"))
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(data["at"])).total_seconds()
         checks = data["checks"]
@@ -182,9 +189,15 @@ def supervision(failures_only: bool = False) -> dict:
         return {"available": False, "healthy": False, "reason": "Invalid coordinator snapshot"}
     stale = not 0 <= age < 180
     failures = {name: result for name, result in checks.items() if not result["Up"]}
+    holds = {}
+    if not stale:
+        for name, result in checks.items():
+            detail = result.get("Detail")
+            if result["Up"] and isinstance(detail, str) and detail.startswith(("AWAC hold: ", "HLV hold: ", "HLV workload hold: ")):
+                holds[name] = detail
     return {"available": True, "at": data["at"], "stale": stale, "healthy": not stale and not failures,
             "gaming": gaming, "large_model": large, "total": len(checks),
-            "failed": len(failures), "checks": failures if failures_only else checks}
+            "failed": len(failures), "holds": holds, "checks": failures if failures_only else checks}
 
 
 @services.mcp.tool(annotations=services.READ)

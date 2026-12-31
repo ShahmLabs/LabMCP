@@ -109,6 +109,38 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             read.side_effect = PermissionError
             self.assertFalse(server.supervision()["healthy"])
 
+    def test_only_fresh_verified_holds_explain_fleet_state(self):
+        data = {"at": server.datetime.now(server.timezone.utc).isoformat(), "large": True, "gaming": False,
+                "checks": {"Host/HLV Coordinator": {"Up": True},
+                           "Docker/worker": {"Up": True, "Detail": "AWAC hold: Exited (0)"},
+                           "Docker/reader": {"Up": True, "Detail": "HLV hold: Paused"},
+                           "Task/encoder": {"Up": True, "Detail": "HLV workload hold: gaming"},
+                           "Docker/failed": {"Up": False, "Detail": "AWAC hold: failed"},
+                           "Docker/idle": {"Up": True, "Detail": "On demand: created"}}}
+        rows = [dict(name="worker", state="exited", id="one", freshness="Current", powerActions=[]),
+                dict(name="reader", state="paused", id="two", freshness="Stale")]
+        with patch.object(Path, "read_text", return_value=json.dumps(data)) as read, \
+                patch.object(server, "containers", return_value=rows):
+            snapshot = server.supervision(True)
+            self.assertEqual(set(snapshot["checks"]), {"Docker/failed"})
+            self.assertEqual(set(snapshot["holds"]), {"Docker/worker", "Docker/reader", "Task/encoder"})
+            worker, reader = server.fleet()
+            self.assertEqual(worker["hold"], "AWAC hold: Exited (0)")
+            self.assertEqual(worker["state"], "exited")
+            self.assertEqual(worker["actions"], [])
+            self.assertNotIn("hold", reader)
+            rows[0]["state"] = "running"
+            rows[1]["freshness"] = "Current"
+            worker, reader = server.fleet()
+            self.assertNotIn("hold", worker)
+            self.assertEqual(reader["hold"], "HLV hold: Paused")
+            rows[0]["state"] = "exited"
+            read.return_value = json.dumps(dict(data, at="2020-01-01T00:00:00Z"))
+            self.assertEqual(server.supervision()["holds"], {})
+            self.assertNotIn("hold", server.fleet()[0])
+            read.side_effect = PermissionError
+            self.assertNotIn("hold", server.fleet()[0])
+
     def test_pause_opt_ins(self):
         checks = {"Host/Docker inventory": {"Up": True}, "Docker/reader": {"Up": True}}
         snapshot = {"available": True, "stale": False, "checks": checks}
