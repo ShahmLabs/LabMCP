@@ -203,6 +203,17 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                 server.set_ai_pause("reader", True)
             self.assertFalse((root / "pause-on-ai.lock").exists())
 
+    def test_approval_policy(self):
+        from catalog import low_risk
+        for name in ("homelab_maintenance", "homelab_verify"):
+            self.assertTrue(low_risk(name, {}))
+            self.assertTrue(low_risk(name, {"run": False}))
+            for value in (True, 1, "true"):
+                self.assertFalse(low_risk(name, {"run": value}))
+        self.assertTrue(low_risk("homelab_local_review", {}))
+        self.assertFalse(low_risk("homelab_local_review", {"model_id": "saved"}))
+        self.assertFalse(low_risk("unknown_change", {}))
+
     async def test_approval(self):
         with patch.object(server.hlv, 'desktop_confirm', return_value=False) as confirm:
             for operation, tool in server.operations.items():
@@ -224,9 +235,10 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(server.hlv, "desktop_confirm", return_value=False) as confirm, \
                 patch.object(server.hlv, "inventory", return_value=rows), \
                 patch.object(server.hlv, "api", return_value={"sources": {"Kuma": {}}}) as api:
-            for operation in ("homelab_save_view", "homelab_remove_view"):
-                with self.assertRaisesRegex(ToolError, "declined"):
-                    await server.invoke(operation, {"name": "Media"}, None, "change")
+            with self.assertRaisesRegex(ToolError, "declined"):
+                await server.invoke("homelab_remove_view", {"name": "Media"}, None, "change")
+            confirm.assert_called_once()
+            confirm.reset_mock()
             api.assert_not_called()
             confirm.return_value = True
             for key in ("component_id", "health", "provider", "kind"):
@@ -234,6 +246,7 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                     await server.invoke("homelab_save_view", dict(args, **{key: "invalid"}), None, "change")
             self.assertTrue(all(call.args == ("topology",) for call in api.call_args_list))
             await server.invoke("homelab_save_view", args, None, "change")
+            confirm.assert_not_called()
             api.assert_called_with("views", dict(name="Media", query="", kind="monitor", health="down",
                                                   provider="Kuma", uid=uid, note=""))
             await server.invoke("homelab_remove_view", {"name": "Media"}, None, "change")
@@ -490,11 +503,11 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(server.hlv, "desktop_confirm", return_value=False) as approve, \
                 patch.object(server.hlv, "inventory", return_value=rows), \
                 patch.object(server.hlv, "api", side_effect=api) as request:
-            with self.assertRaisesRegex(ToolError, "declined"):
-                await server.invoke("homelab_write_note", args, None, "change")
-            request.assert_not_called()
-            approve.return_value = True
             saved = await server.invoke("homelab_write_note", args, None, "change")
+            approve.assert_not_called()
+            with self.assertRaisesRegex(ToolError, "declined"):
+                await server.invoke("homelab_write_note", dict(args, action="replace", revision=saved["revision"]), None, "change")
+            approve.assert_called_once()
             indexed = server.homelab_note_index(ref)["rows"][0]
             self.assertEqual(saved, indexed)
             self.assertEqual(set(saved), {"componentId", "revision"})

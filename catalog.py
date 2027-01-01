@@ -533,6 +533,18 @@ def discover(query: str, operation: str, offset: int) -> dict:
     return result
 
 
+def low_risk(operation, args):
+    if operation in {'homelab_start', 'homelab_save_view', 'homelab_preview_dns'}:
+        return True
+    if operation == 'homelab_write_note':
+        return args.get('action') == 'create'
+    if operation == 'homelab_local_review':
+        return args.get('model_id', '') == ''
+    if operation in {'homelab_verify', 'homelab_maintenance'}:
+        return args.get('run', False) is False
+    return False
+
+
 async def invoke(operation, arguments, ctx, route):
     tool = operations.get(operation)
     if hlv is None and (route != 'read' or not tool):
@@ -542,8 +554,8 @@ async def invoke(operation, arguments, ctx, route):
     args = arguments or {}
     if args.keys() - tool.parameters['properties'].keys():
         raise ToolError('Unknown parameter. Check discover.')
-    # These operations confirm the signed plan or exact details in HLV itself.
-    if route == 'change' and operation not in {
+    # HLV handles its own signed plans, confirmations and local preference writes.
+    if route == 'change' and not low_risk(operation, args) and operation not in {
         'homelab_apply', 'homelab_create_backup', 'homelab_save_profile', 'homelab_remove_profile',
         'homelab_request_admin_session', 'homelab_end_admin_session', 'homelab_acknowledge', 'homelab_set_display',
     }:
