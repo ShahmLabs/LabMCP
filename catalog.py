@@ -190,10 +190,21 @@ def supervision(failures_only: bool = False) -> dict:
             detail = result.get("Detail")
             if result["Up"] and isinstance(detail, str) and detail.startswith(("AWAC hold: ", "HLV hold: ", "HLV workload hold: ")):
                 holds[name] = detail
-    return {"available": True, "at": data["at"], "stale": stale, "healthy": not stale and not failures,
-            "gaming": gaming, "large_model": large, "total": len(checks),
-            "failed": len(failures), "holds": holds, "new_inventory": new_inventory,
-            "checks": failures if failures_only else checks}
+    result = {"available": True, "at": data["at"], "stale": stale, "healthy": not stale and not failures,
+              "gaming": gaming, "large_model": large, "total": len(checks),
+              "failed": len(failures), "holds": holds, "new_inventory": new_inventory,
+              "checks": failures if failures_only else checks}
+    policy = data.get("aiPause")
+    if not stale and isinstance(policy, dict):
+        free = policy.get("availableMiB")
+        if (policy.get("recommendation") in ("pause", "resume", "hold")
+                and isinstance(policy.get("maintenance"), bool)
+                and (free is None or type(free) is int and free >= 0)
+                and policy.get("reason") in ("workload_unknown", "idle", "memory_unknown", "urgent_pressure",
+                                             "sustained_pressure", "memory_recovered", "between_thresholds",
+                                             "confirming_pressure", "confirming_release")):
+            result["ai_pause"] = {key: policy.get(key) for key in ("recommendation", "reason", "availableMiB", "maintenance")}
+    return result
 
 
 @services.mcp.tool(annotations=services.READ)
@@ -427,7 +438,10 @@ def _pause_choices(root: Path) -> set[str]:
 
 @services.mcp.tool(annotations=services.READ)
 def ai_pause_settings() -> dict:
-    """List HLV's eligible containers and explicit user opt-ins. Docker labels are managed separately."""
+    """HLV opt-ins and latest AI pressure recommendation. Docker labels are separate. Maintenance prevents changes.
+    Large model or busy Assistant: pause below 3 GiB free twice or 1.5 GiB once.
+    Resume owned pauses after two idle or >=5 GiB samples. Unknown or intermediate readings hold.
+    """
     root = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator"
     status = supervision()
     if not status["available"] or status["stale"] or not status["checks"].get("Host/Docker inventory", {}).get("Up"):
@@ -437,7 +451,10 @@ def ai_pause_settings() -> dict:
     except (OSError, UnicodeError) as exc:
         raise ToolError("HLV pause settings are unavailable. Check the coordinator version.") from exc
     eligible = [name for name in names if "Docker/" + name in status["checks"]]
-    return {"eligible": sorted(eligible), "selected": sorted(_pause_choices(root))}
+    settings = {"eligible": sorted(eligible), "selected": sorted(_pause_choices(root))}
+    if "ai_pause" in status:
+        settings["policy"] = status["ai_pause"]
+    return settings
 
 
 @services.mcp.tool(annotations=services.WRITE)

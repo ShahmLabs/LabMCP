@@ -110,6 +110,20 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             read.side_effect = PermissionError
             self.assertFalse(server.supervision()["healthy"])
 
+    def test_supervision_ai_pause(self):
+        now = server.datetime.now(server.timezone.utc).isoformat()
+        policy = dict(recommendation="hold", reason="confirming_pressure", maintenance=False, availableMiB=2300)
+        data = dict(at=now, large=True, gaming=False, checks={"Host/HLV Coordinator": {"Up": True}},
+                    aiPause=dict(policy, unrelated="private"))
+        with patch.object(Path, "read_text") as read:
+            read.return_value = json.dumps(data)
+            self.assertEqual(server.supervision(True)["ai_pause"], policy)
+            for invalid in (dict(data, at="2020-01-01T00:00:00Z"), dict(data, aiPause=None),
+                            dict(data, aiPause=dict(policy, reason="private")),
+                            dict(data, aiPause=dict(policy, availableMiB=-1))):
+                read.return_value = json.dumps(invalid)
+                self.assertNotIn("ai_pause", server.supervision())
+
     def test_supervision_new_inventory(self):
         now = server.datetime.now(server.timezone.utc).isoformat()
         known = ["Host/HLV Coordinator", "Host/New inventory"]
@@ -169,6 +183,9 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             root.mkdir(parents=True)
             (root / "pause-candidates.txt").write_text("reader\nremoved\n")
             self.assertEqual(server.ai_pause_settings(), {"eligible": ["reader"], "selected": []})
+            snapshot["ai_pause"] = dict(recommendation="hold", reason="confirming_pressure",
+                                        maintenance=False, availableMiB=2300)
+            self.assertEqual(server.ai_pause_settings()["policy"], snapshot["ai_pause"])
             self.assertEqual(server.set_ai_pause("reader", True)["selected"], ["reader"])
             with self.assertRaises(ToolError):
                 server.set_ai_pause("removed", True)
