@@ -28,26 +28,30 @@ LINK = Path(sys.executable).with_name('LabMCP.Link.exe')
 
 class Pending(MutableMapping):
     """HLV's signed previews belong to one connection, including worker threads."""
+    current = ContextVar('previews')
+
     def __init__(self):
-        self.current = ContextVar('previews')
+        self.generation = object()
+
+    def entries(self):
+        return self.current.get().setdefault(self.generation, {})
 
     def __getitem__(self, key):
-        return self.current.get()[key]
+        return self.entries()[key]
 
     def __setitem__(self, key, value):
-        self.current.get()[key] = value
+        self.entries()[key] = value
 
     def __delitem__(self, key):
-        del self.current.get()[key]
+        del self.entries()[key]
 
     def __iter__(self):
-        return iter(self.current.get())
+        return iter(self.entries())
 
     def __len__(self):
-        return len(self.current.get())
+        return len(self.entries())
 
 
-pending = Pending()
 catalog_lock = Lock()
 
 
@@ -84,12 +88,11 @@ class PipeIO(io.RawIOBase):
 
 def prepare_catalog():
     with catalog_lock:
-        if catalog.hlv is None:
-            catalog.connect_hlv(pending)
+        catalog.connect_hlv(Pending)
 
 
 async def serve(handle):
-    pending.current.set({})
+    Pending.current.set({})
     prepare_catalog()
     reader = io.TextIOWrapper(io.BufferedReader(PipeIO(handle)), encoding='utf-8')
     writer = io.TextIOWrapper(io.BufferedWriter(PipeIO(handle)), encoding='utf-8')
@@ -112,7 +115,7 @@ def connection(handle):
 
 def main():
     if catalog.hlv is not None:
-        catalog.hlv.pending = pending
+        catalog.hlv.pending = Pending()
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 8)
     sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
     acl = win32security.ACL()

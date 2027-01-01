@@ -303,6 +303,21 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             pending.current.reset(other)
             self.assertEqual(pending.pop("same")[2]["name"], "first")
 
+    async def test_changed_release_cancels_open_confirmation(self):
+        args = dict(service='npm', resource='nginx/proxy-hosts', item='5', method='POST', action='disable')
+        loaded = server.hlv
+
+        def switch_release(*_):
+            server.hlv = Mock()
+            return True
+
+        with patch.object(server, 'hlv', loaded), \
+                patch.object(loaded, 'desktop_confirm', side_effect=switch_release), \
+                patch.object(server.services, 'request', return_value={'status': 200}) as send:
+            with self.assertRaisesRegex(ToolError, 'changed'):
+                await server.invoke('service_change', args, None, 'change')
+            send.assert_not_called()
+
     async def test_confirmed_dispatch(self):
         args = dict(service='npm', resource='nginx/proxy-hosts', item='5', method='POST', action='disable')
         with patch.object(server.hlv, 'desktop_confirm', return_value=True) as confirm, \
@@ -525,6 +540,29 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(server.homelab_write_note(ref, "remove", updated["revision"])["revision"], "")
             self.assertEqual(stored, {})
 
+    async def test_shared_release_change_revalidates_and_retires_previews(self):
+        import shared
+
+        loaded = server.hlv
+        next_release = Mock(mcp=loaded.mcp)
+        with patch.object(server, 'hlv', loaded), patch.object(server, 'operations', server.operations), \
+                patch.object(server, 'HLV_WARNING', '', create=True), \
+                patch.object(loaded, 'pending', shared.Pending()), \
+                patch.object(server, 'load_hlv', side_effect=[loaded, next_release, RuntimeError('invalid')]):
+            loaded.pending.current.set({})
+            loaded.pending['before'] = ('awac', {}, {})
+            shared.prepare_catalog()
+            self.assertIn('before', loaded.pending)
+            shared.prepare_catalog()
+            self.assertIs(server.hlv, next_release)
+            self.assertNotIn('before', server.hlv.pending)
+            self.assertIn('before', loaded.pending)
+            shared.prepare_catalog()
+            self.assertIsNone(server.hlv)
+            self.assertEqual(set(server.operations), server.INDEPENDENT_READS)
+            with self.assertRaisesRegex(ToolError, 'read-only'):
+                await server.invoke('homelab_apply', {}, None, 'change')
+
     async def test_shared_catalog_reconnect_after_failed_verification(self):
         import shared
 
@@ -533,17 +571,17 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(server, 'hlv', None), patch.object(server, 'operations', fallback), \
                 patch.object(server, 'HLV_WARNING', '', create=True), \
                 patch.object(loaded, 'pending', {}), \
-                patch.object(server, 'load_hlv', side_effect=[RuntimeError('HLV integrity check failed'), loaded]) as load:
+                patch.object(server, 'load_hlv', side_effect=[RuntimeError('HLV integrity check failed'), loaded, loaded]) as load:
             shared.prepare_catalog()
             self.assertEqual(set(server.operations), server.INDEPENDENT_READS)
             with self.assertRaisesRegex(ToolError, 'read-only'):
                 await server.invoke('homelab_apply', {}, None, 'change')
             shared.prepare_catalog()
-            self.assertIs(server.hlv.pending, shared.pending)
+            self.assertIsInstance(server.hlv.pending, shared.Pending)
             self.assertIn('homelab_apply', server.operations)
             self.assertNotIn('warning', server.discover('', '', 0))
             shared.prepare_catalog()
-            self.assertEqual(load.call_count, 2)
+            self.assertEqual(load.call_count, 3)
 
     async def test_missing_or_invalid_hlv_keeps_independent_reads(self):
         with TemporaryDirectory() as root:

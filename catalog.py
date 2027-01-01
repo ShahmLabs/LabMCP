@@ -38,12 +38,16 @@ def load_hlv():
     if files['mcp-requirements.txt'].upper() != '1B5EC4B2CB81B43C3448C3C542A5D1E398DD3596A5AD2DE8D9D928947F5F5E36':
         raise RuntimeError('Review updated HLV dependencies')
     data = entry.read_bytes()
-    if hashlib.sha256(data).hexdigest() != files[entry.name].lower():
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != files[entry.name].lower():
         raise RuntimeError('HLV integrity check failed')
+    if hlv is not None and hlv.__file__ == str(entry) and hlv.source_digest == digest:
+        return hlv
     module = ModuleType('lab_hlv')
     module.__file__ = str(entry)
     sys.modules[module.__name__] = module
     exec(compile(data, str(entry), 'exec'), vars(module))
+    module.source_digest = digest
     module.DESKTOP_CONFIRM = True
     module.IMPACT["awac"] = "Changes AWAC model placement or RP limits. Model transitions may interrupt inference. Check the receipt and residency afterwards."
     return module
@@ -502,16 +506,19 @@ def build_operations(module):
     return tools
 
 
-def connect_hlv(pending=None):
+def connect_hlv(pending_factory=None):
     global hlv, operations, HLV_WARNING
     try:
         module = load_hlv()
-        if pending is not None:
-            module.pending = pending
+        if module is hlv:
+            return
+        if pending_factory is not None:
+            module.pending = pending_factory()
         tools = build_operations(module)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError, SyntaxError, AttributeError) as exc:
         HLV_WARNING = (f'HLV failed to load ({type(exc).__name__}). LabMCP is read-only. '
                        'Check the HLV installation and reconnect LabMCP.')
+        hlv, operations = None, build_operations(None)
         return
     hlv, operations = module, tools
 
@@ -562,8 +569,9 @@ def low_risk(operation, args):
 
 
 async def invoke(operation, arguments, ctx, route):
+    adapter = hlv
     tool = operations.get(operation)
-    if hlv is None and (route != 'read' or not tool):
+    if adapter is None and (route != 'read' or not tool):
         raise ToolError(HLV_WARNING)
     if not tool or mode(tool) != route:
         raise ToolError('Unknown operation or wrong route. Check discover.')
@@ -575,6 +583,8 @@ async def invoke(operation, arguments, ctx, route):
         'homelab_apply', 'homelab_create_backup', 'homelab_save_profile', 'homelab_remove_profile',
         'homelab_request_admin_session', 'homelab_end_admin_session', 'homelab_acknowledge', 'homelab_set_display',
     }:
-        if not hlv.desktop_confirm('LabMCP · Allow ' + operation + '?', args):
+        if not adapter.desktop_confirm('LabMCP · Allow ' + operation + '?', args):
             raise ToolError('Operator declined. No change sent.')
+    if route == 'change' and adapter is not hlv:
+        raise ToolError('HLV release changed. Review the operation again. No change sent.')
     return await tool.run(args, context=ctx)
