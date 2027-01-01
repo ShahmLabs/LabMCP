@@ -13,7 +13,9 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Configure your MCP client to launch the virtual environment’s Python executable with the absolute path to `server.py`. Keep local credentials outside the repository.
+For shared use on the HomeLab PC, build the native hosts below and copy both LabMCP.Shared.exe and LabMCP.Link.exe into .venv/Scripts. Configure each local stdio client to run LabMCP.Link.exe without arguments. Run LabMCP.Shared.exe as the interactive standard user at logon. The link can also start the service on demand. Each connection uses a separate local Windows pipe and independent signed previews. Reconnect after a service restart and preview changes again. Restart the shared host after updating HLV to reload its verified catalog.
+
+For standalone use, configure your MCP client to launch the virtual environment’s Python executable with the absolute path to `server.py`. Keep local credentials outside the repository.
 
 On the HomeLab PC, the [native host](native/LabMCP.c) runs the same server in one windowless process. Build with PowerShell 7, LLVM and Python 3.13 using `./native/Build-Server.ps1 -Destination $env:TEMP/LabMCP`. Copy `LabMCP.Server.exe` from that folder to `.venv/Scripts` and configure the stdio client to run it without arguments. It expects this checkout at `D:/Projects/LabMCP` and accepts only a standard user with piped input.
 

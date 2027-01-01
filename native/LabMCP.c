@@ -6,13 +6,21 @@
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show)
 {
+    #ifdef SHARED
+    if (*args || IsUserAnAdmin()) return 2;
+    #else
     if (*args || IsUserAnAdmin() || GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE)
         return 2;
+    #endif
     if (!LoadLibraryExW(L"C:\\Program Files\\Python313\\python313.dll", NULL,
                         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32))
         return 3;
 
+    #ifdef SHARED
+    wchar_t *argv[] = { L"D:\\Projects\\LabMCP\\shared.py" };
+    #else
     wchar_t *argv[] = { L"D:\\Projects\\LabMCP\\server.py" };
+    #endif
     PyConfig config;
     PyConfig_InitIsolatedConfig(&config);
     config.write_bytecode = 0;

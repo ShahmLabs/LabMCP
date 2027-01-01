@@ -233,6 +233,24 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await server.hlv.homelab_apply("preview", None))["outcome"], "Accepted")
             api.assert_called_with("awac/apply", approval)
 
+    async def test_shared_preview_is_private_to_one_connection(self):
+        from shared import Pending
+
+        pending = Pending()
+        with patch.object(server.hlv, "pending", pending), \
+                patch.object(server.hlv, "desktop_confirm") as confirm, \
+                patch.object(server.hlv, "api") as api:
+            pending.current.set({})
+            pending["same"] = ("awac", {}, {"name": "first"})
+            other = pending.current.set({})
+            with self.assertRaisesRegex(ToolError, "consumed"):
+                await server.hlv.homelab_apply("same", None)
+            confirm.assert_not_called()
+            api.assert_not_called()
+            pending["same"] = ("awac", {}, {"name": "second"})
+            pending.current.reset(other)
+            self.assertEqual(pending.pop("same")[2]["name"], "first")
+
     async def test_confirmed_dispatch(self):
         args = dict(service='npm', resource='nginx/proxy-hosts', item='5', method='POST', action='disable')
         with patch.object(server.hlv, 'desktop_confirm', return_value=True) as confirm, \

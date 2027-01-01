@@ -8,7 +8,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
+#if defined(SHARED)
+            VALUE "FileDescription", "LabMCP Shared Service"
+#elif defined(LINKHOST)
+            VALUE "FileDescription", "LabMCP Client Link"
+#else
             VALUE "FileDescription", "LabMCP Server"
+#endif
             VALUE "ProductName", "LabMCP"
             VALUE "FileVersion", "1.0.0"
         END
