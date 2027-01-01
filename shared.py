@@ -6,7 +6,7 @@ import logging
 import os
 from pathlib import Path
 import sys
-from threading import Thread
+from threading import Lock, Thread
 
 import anyio
 import pywintypes
@@ -20,7 +20,7 @@ from mcp.server.stdio import stdio_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from server import mcp
-from catalog import hlv
+import catalog
 
 PIPE = r'\\.\pipe\ShahmLabs.LabMCP.v1'
 LINK = Path(sys.executable).with_name('LabMCP.Link.exe')
@@ -48,6 +48,7 @@ class Pending(MutableMapping):
 
 
 pending = Pending()
+catalog_lock = Lock()
 
 
 class PipeIO(io.RawIOBase):
@@ -81,8 +82,15 @@ class PipeIO(io.RawIOBase):
         return count
 
 
+def prepare_catalog():
+    with catalog_lock:
+        if catalog.hlv is None:
+            catalog.connect_hlv(pending)
+
+
 async def serve(handle):
     pending.current.set({})
+    prepare_catalog()
     reader = io.TextIOWrapper(io.BufferedReader(PipeIO(handle)), encoding='utf-8')
     writer = io.TextIOWrapper(io.BufferedWriter(PipeIO(handle)), encoding='utf-8')
     async with stdio_server(anyio.wrap_file(reader), anyio.wrap_file(writer)) as streams:
@@ -103,8 +111,8 @@ def connection(handle):
 
 
 def main():
-    if hlv is not None:
-        hlv.pending = pending
+    if catalog.hlv is not None:
+        catalog.hlv.pending = pending
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 8)
     sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
     acl = win32security.ACL()

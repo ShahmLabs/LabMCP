@@ -525,6 +525,26 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(server.homelab_write_note(ref, "remove", updated["revision"])["revision"], "")
             self.assertEqual(stored, {})
 
+    async def test_shared_catalog_reconnect_after_failed_verification(self):
+        import shared
+
+        loaded = server.hlv
+        fallback = server.build_operations(None)
+        with patch.object(server, 'hlv', None), patch.object(server, 'operations', fallback), \
+                patch.object(server, 'HLV_WARNING', '', create=True), \
+                patch.object(loaded, 'pending', {}), \
+                patch.object(server, 'load_hlv', side_effect=[RuntimeError('HLV integrity check failed'), loaded]) as load:
+            shared.prepare_catalog()
+            self.assertEqual(set(server.operations), server.INDEPENDENT_READS)
+            with self.assertRaisesRegex(ToolError, 'read-only'):
+                await server.invoke('homelab_apply', {}, None, 'change')
+            shared.prepare_catalog()
+            self.assertIs(server.hlv.pending, shared.pending)
+            self.assertIn('homelab_apply', server.operations)
+            self.assertNotIn('warning', server.discover('', '', 0))
+            shared.prepare_catalog()
+            self.assertEqual(load.call_count, 2)
+
     async def test_missing_or_invalid_hlv_keeps_independent_reads(self):
         with TemporaryDirectory() as root:
             manifest = Path(root) / 'HomelabVisualizer' / 'installation.json'

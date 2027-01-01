@@ -45,17 +45,8 @@ def load_hlv():
     sys.modules[module.__name__] = module
     exec(compile(data, str(entry), 'exec'), vars(module))
     module.DESKTOP_CONFIRM = True
+    module.IMPACT["awac"] = "Changes AWAC model placement or RP limits. Model transitions may interrupt inference. Check the receipt and residency afterwards."
     return module
-
-
-try:
-    hlv = load_hlv()
-except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError, SyntaxError) as exc:
-    hlv = None
-    HLV_WARNING = (f'HLV failed to load ({type(exc).__name__}). LabMCP is read-only. '
-                   'Check the HLV installation and reconnect LabMCP.')
-else:
-    hlv.IMPACT["awac"] = "Changes AWAC model placement or RP limits. Model transitions may interrupt inference. Check the receipt and residency afterwards."
 
 
 def containers():
@@ -497,14 +488,37 @@ INDEPENDENT_READS = {
     'supervision', 'ai_pause_settings', 'awac_status', 'services', 'check_services', 'kuma_list',
     'kuma_read', 'database_status', 'component_probe', 'whisper_settings',
 }
-operations = {}
-for provider in ((hlv, awac, services) if hlv is not None else (awac, services)):
-    for tool in provider.mcp._tool_manager.list_tools():
-        if hlv is None and (tool.name not in INDEPENDENT_READS or mode(tool) != 'read'):
-            continue
-        if tool.name in operations:
-            raise RuntimeError('Duplicate operation ' + tool.name)
-        operations[tool.name] = tool
+
+
+def build_operations(module):
+    tools = {}
+    for provider in ((module, awac, services) if module is not None else (awac, services)):
+        for tool in provider.mcp._tool_manager.list_tools():
+            if module is None and (tool.name not in INDEPENDENT_READS or mode(tool) != 'read'):
+                continue
+            if tool.name in tools:
+                raise RuntimeError('Duplicate operation ' + tool.name)
+            tools[tool.name] = tool
+    return tools
+
+
+def connect_hlv(pending=None):
+    global hlv, operations, HLV_WARNING
+    try:
+        module = load_hlv()
+        if pending is not None:
+            module.pending = pending
+        tools = build_operations(module)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError, SyntaxError, AttributeError) as exc:
+        HLV_WARNING = (f'HLV failed to load ({type(exc).__name__}). LabMCP is read-only. '
+                       'Check the HLV installation and reconnect LabMCP.')
+        return
+    hlv, operations = module, tools
+
+
+hlv = None
+operations = build_operations(None)
+connect_hlv()
 
 def discover(query: str, operation: str, offset: int) -> dict:
     """Search operations by keywords, or give one exact operation for its full input schema."""
