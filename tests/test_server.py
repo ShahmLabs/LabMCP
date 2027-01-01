@@ -212,6 +212,10 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(low_risk(name, {"run": value}))
         self.assertTrue(low_risk("homelab_local_review", {}))
         self.assertFalse(low_risk("homelab_local_review", {"model_id": "saved"}))
+        for name in ("homelab_stack_backup", "homelab_pocketrisu_backup"):
+            self.assertTrue(low_risk(name, {"action": "preview"}))
+            self.assertFalse(low_risk(name, {}))
+            self.assertFalse(low_risk(name, {"action": "check"}))
         self.assertFalse(low_risk("unknown_change", {}))
 
     async def test_approval(self):

@@ -536,6 +536,8 @@ def discover(query: str, operation: str, offset: int) -> dict:
 def low_risk(operation, args):
     if operation in {'homelab_start', 'homelab_save_view', 'homelab_preview_dns'}:
         return True
+    if operation in {'homelab_stack_backup', 'homelab_pocketrisu_backup'}:
+        return args.get('action') == 'preview'
     if operation == 'homelab_write_note':
         return args.get('action') == 'create'
     if operation == 'homelab_local_review':
