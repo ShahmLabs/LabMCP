@@ -47,7 +47,7 @@ async def read(operation: str, ctx: Context, arguments: dict[str, Any] | None = 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True), structured_output=False)
 async def change(operation: str, ctx: Context, arguments: dict[str, Any] | None = None) -> str:
-    """Run a change with local Windows operator approval. For HLV use the same session as the preview."""
+    """Run a change. Low-risk local actions run directly. Risky changes require Windows confirmation. Use the same HLV session as the preview."""
     from catalog import invoke
     return json.dumps(await invoke(operation, arguments, ctx, 'change'), ensure_ascii=False, separators=(',', ':'))
 
