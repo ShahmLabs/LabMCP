@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
-import server
+import server as entry
+import catalog as server
 
 
 class LabTests(unittest.IsolatedAsyncioTestCase):
@@ -457,7 +458,7 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_or_invalid_hlv_keeps_independent_reads(self):
         with TemporaryDirectory() as root:
             manifest = Path(root) / 'HomelabVisualizer' / 'installation.json'
-            params = StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))],
+            params = StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(entry.__file__))],
                                            env={'LOCALAPPDATA': root})
             for missing in (True, False):
                 if not missing:
@@ -480,8 +481,8 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('read-only', blocked.content[0].text)
 
     async def test_stdio(self):
-        await self.check_stdio(StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(server.__file__))]))
-        host = Path(server.__file__).parent / '.venv' / 'Scripts' / 'LabMCP.Server.exe'
+        await self.check_stdio(StdioServerParameters(command=sys.executable, args=['-I', '-B', str(Path(entry.__file__))]))
+        host = Path(entry.__file__).parent / '.venv' / 'Scripts' / 'LabMCP.Server.exe'
         if host.is_file():
             await self.check_stdio(StdioServerParameters(command=str(host), args=[]))
 
