@@ -110,6 +110,24 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
             read.side_effect = PermissionError
             self.assertFalse(server.supervision()["healthy"])
 
+    def test_supervision_new_inventory(self):
+        now = server.datetime.now(server.timezone.utc).isoformat()
+        known = ["Host/HLV Coordinator", "Host/New inventory"]
+        checks = {name: {"Up": True} for name in [*known, "Task/new"]}
+        data = dict(at=now, large=False, gaming=False, checks=checks)
+        with patch.object(Path, "read_text", side_effect=[json.dumps(data), json.dumps(known)]):
+            result = server.supervision(True)
+            self.assertEqual(result["new_inventory"], ["Task/new"])
+            self.assertEqual(result["checks"], {})
+        for invalid in (PermissionError(), "{}", "[]", "{"):
+            with patch.object(Path, "read_text", side_effect=[json.dumps(data), invalid]):
+                result = server.supervision(True)
+                self.assertTrue(result["healthy"])
+                self.assertIsNone(result["new_inventory"])
+        data["at"] = "2020-01-01T00:00:00Z"
+        with patch.object(Path, "read_text", side_effect=[json.dumps(data)]):
+            self.assertIsNone(server.supervision()["new_inventory"])
+
     def test_only_fresh_verified_holds_explain_fleet_state(self):
         data = {"at": server.datetime.now(server.timezone.utc).isoformat(), "large": True, "gaming": False,
                 "checks": {"Host/HLV Coordinator": {"Up": True},

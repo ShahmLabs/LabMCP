@@ -155,7 +155,7 @@ def native_coverage() -> dict:
 
 @services.mcp.tool(annotations=services.READ)
 def supervision(failures_only: bool = False) -> dict:
-    """HLV coordinator checks and host readiness. Fresh workload holds are listed separately even with failures_only."""
+    """HLV coordinator checks and host readiness. Fresh holds and new inventory are included even with failures_only. Null new_inventory means coverage is unknown."""
     try:
         path = Path(os.environ["LOCALAPPDATA"]) / "HomeLab" / "Coordinator" / "status.json"
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -177,14 +177,23 @@ def supervision(failures_only: bool = False) -> dict:
     stale = not 0 <= age < 180
     failures = {name: result for name, result in checks.items() if not result["Up"]}
     holds = {}
+    new_inventory = None
     if not stale:
+        if "Host/New inventory" in checks:
+            try:
+                known = json.loads(path.with_name("inventory.json").read_text(encoding="utf-8"))
+                if isinstance(known, list) and "Host/New inventory" in known and all(isinstance(k, str) for k in known):
+                    new_inventory = sorted(checks.keys() - set(known))
+            except (OSError, ValueError):
+                pass
         for name, result in checks.items():
             detail = result.get("Detail")
             if result["Up"] and isinstance(detail, str) and detail.startswith(("AWAC hold: ", "HLV hold: ", "HLV workload hold: ")):
                 holds[name] = detail
     return {"available": True, "at": data["at"], "stale": stale, "healthy": not stale and not failures,
             "gaming": gaming, "large_model": large, "total": len(checks),
-            "failed": len(failures), "holds": holds, "checks": failures if failures_only else checks}
+            "failed": len(failures), "holds": holds, "new_inventory": new_inventory,
+            "checks": failures if failures_only else checks}
 
 
 @services.mcp.tool(annotations=services.READ)
